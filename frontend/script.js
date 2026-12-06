@@ -4,6 +4,18 @@ const SUPABASE_ANON_KEY = 'sb_publishable_MTf4CL4pbO7Iu2icpfB5mA_gt6LZ_Bu';
 
 const { createClient } = window.supabase;
 const supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+function jakartaDateString(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
 const state = {
   session: null,
   profile: null,
@@ -22,7 +34,7 @@ const state = {
   showVoided: false,
   accountTab: 'accounts',
   reportMonth: new Date().toISOString().slice(0, 7),
-  closingMonth: new Date().toISOString().slice(0, 7),
+  closingMonth: jakartaDateString().slice(0, 7),
   reportTab: 'summary',
   bukuKasMode: 'daily',
   reportData: null,
@@ -983,7 +995,7 @@ function accountBalance(accountId) {
 
 function getLastDayOfMonth(monthStr) {
   const [year, month] = monthStr.split('-').map(Number);
-  return new Date(year, month, 0).getDate();
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
 function getPreviousMonth(monthStr) {
@@ -993,15 +1005,97 @@ function getPreviousMonth(monthStr) {
   return `${String(prevYear).padStart(4, '0')}-${String(prevMonth).padStart(2, '0')}`;
 }
 
+function monthActivityExists(accountId, monthStr) {
+  return state.transactions.some((item) =>
+    item.account_id === accountId && item.transaction_date.slice(0, 7) === monthStr
+  ) || state.requests.some((request) =>
+    request.account_id === accountId &&
+    request.status === 'approved' &&
+    request.reviewed_at &&
+    jakartaDateString(new Date(request.reviewed_at)).slice(0, 7) === monthStr
+  );
+}
+
+function firstUnclosedActivityMonth(accountId, monthStr) {
+  const activityMonths = [
+    ...state.transactions
+      .filter((item) => item.account_id === accountId)
+      .map((item) => item.transaction_date.slice(0, 7)),
+    ...state.requests
+      .filter((request) => request.account_id === accountId && request.status === 'approved' && request.reviewed_at)
+      .map((request) => jakartaDateString(new Date(request.reviewed_at)).slice(0, 7))
+  ].filter((month) => month < monthStr);
+  if (!activityMonths.length) return null;
+
+  let candidate = activityMonths.sort()[0];
+  while (candidate < monthStr) {
+    const isClosed = state.monthlyClosings.some((closing) =>
+      closing.account_id === accountId && closing.closing_month.slice(0, 7) === candidate
+    );
+    if (monthActivityExists(accountId, candidate) && !isClosed) return candidate;
+    const [year, month] = candidate.split('-').map(Number);
+    const next = new Date(Date.UTC(year, month, 1));
+    candidate = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+function closingEligibility(accountId, monthStr) {
+  if (!monthStr) return { valid: false, message: 'Pilih bulan tutup buku.' };
+  const endDate = `${monthStr}-${String(getLastDayOfMonth(monthStr)).padStart(2, '0')}`;
+  if (endDate > jakartaDateString()) {
+    const formattedDate = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta',
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric'
+    }).format(new Date(`${endDate}T00:00:00+07:00`));
+    return {
+      valid: false,
+      message: `Tutup buku hanya bisa dilakukan pada akhir bulan (mulai tanggal ${formattedDate})`
+    };
+  }
+  if (!accountId) return { valid: false, message: 'Pilih akun kas sebelum menyimpan.' };
+  const alreadyClosed = state.monthlyClosings.some((closing) =>
+    closing.account_id === accountId && closing.closing_month.slice(0, 7) === monthStr
+  );
+  if (alreadyClosed) {
+    return { valid: false, message: 'Buku bulan ini untuk akun tersebut sudah ditutup' };
+  }
+  const missingMonth = firstUnclosedActivityMonth(accountId, monthStr);
+  if (missingMonth) {
+    const [year, month] = missingMonth.split('-').map(Number);
+    const monthLabel = new Intl.DateTimeFormat('id-ID', {
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'Asia/Jakarta'
+    }).format(new Date(Date.UTC(year, month - 1, 15)));
+    return { valid: false, message: `Tutup buku bulan ${monthLabel} terlebih dahulu.` };
+  }
+  return { valid: true, message: '' };
+}
+
 function accountBalanceAsOf(accountId, dateStr) {
   const account = state.accounts.find((item) => item.id === accountId);
+  const latestClosing = state.monthlyClosings
+    .filter((closing) => closing.account_id === accountId && closing.closing_month.slice(0, 7) <= dateStr.slice(0, 7))
+    .sort((a, b) => b.closing_month.localeCompare(a.closing_month))[0];
+  const closingMonthEnd = latestClosing
+    ? `${latestClosing.closing_month.slice(0, 7)}-${String(getLastDayOfMonth(latestClosing.closing_month.slice(0, 7))).padStart(2, '0')}`
+    : null;
   const approvedInflow = state.requests
-    .filter((request) => request.account_id === accountId && request.status === 'approved' && (request.reviewed_at || '').slice(0, 10) <= dateStr)
+    .filter((request) => {
+      if (request.account_id !== accountId || request.status !== 'approved' || !request.reviewed_at) return false;
+      const reviewedDate = jakartaDateString(new Date(request.reviewed_at));
+      return reviewedDate <= dateStr && (!closingMonthEnd || reviewedDate > closingMonthEnd);
+    })
     .reduce((total, request) => total + Number(request.requested_amount), 0);
   const cashOut = state.transactions
-    .filter((item) => item.account_id === accountId && item.transaction_type === 'OUT' && item.status !== 'void' && item.transaction_date.slice(0, 10) <= dateStr)
+    .filter((item) => item.account_id === accountId && item.transaction_type === 'OUT' && item.status !== 'void' && item.transaction_date.slice(0, 10) <= dateStr && (!closingMonthEnd || item.transaction_date.slice(0, 10) > closingMonthEnd))
     .reduce((total, item) => total + Number(item.amount), 0);
-  return Number(account?.initial_balance || 0) + approvedInflow - cashOut;
+  return latestClosing
+    ? Number(latestClosing.ending_balance) + approvedInflow - cashOut
+    : Number(account?.initial_balance || 0) + approvedInflow - cashOut;
 }
 
 function monthlySummary(accountId, monthStr) {
@@ -1021,7 +1115,7 @@ function monthlySummary(accountId, monthStr) {
   const prevLastDay = `${prevMonth}-${String(getLastDayOfMonth(prevMonth)).padStart(2, '0')}`;
   const startingBalance = accountBalanceAsOf(accountId, prevLastDay);
   const inflows = state.requests
-    .filter((r) => r.account_id === accountId && r.status === 'approved' && r.reviewed_at?.slice(0, 7) === monthStr)
+    .filter((r) => r.account_id === accountId && r.status === 'approved' && r.reviewed_at && jakartaDateString(new Date(r.reviewed_at)).slice(0, 7) === monthStr)
     .reduce((total, r) => total + Number(r.requested_amount), 0);
   const outflows = state.transactions
     .filter((t) => t.account_id === accountId && t.transaction_type === 'OUT' && t.status !== 'void' && t.transaction_date.slice(0, 7) === monthStr)
@@ -1442,10 +1536,41 @@ function updateCashCountDifference() {
 function updateMonthlyClosingSummary() {
   const form = $('#record-form');
   if (form.dataset.entity !== 'closing') return;
-  const accountId = $('#field-account_id').value;
-  const monthStr = $('#field-closing_month').value;
-  if (!accountId || !monthStr) return;
-  const summary = monthlySummary(accountId, monthStr);
+  const accountId = $('#field-account_id')?.value || '';
+  const monthStr = $('#field-closing_month')?.value || '';
+  const adjustmentInput = $('#field-adjustment');
+  const adjustmentValue = adjustmentInput.value;
+  const adjustment = adjustmentValue.trim() === '' ? 0 : Number(adjustmentValue);
+  const adjustmentValid = adjustmentInput.validity.valid && Number.isFinite(adjustment);
+  if (!adjustmentValid) {
+    adjustmentInput.classList.add('field-invalid');
+    $('#field-adjustment-error').textContent = 'Penyesuaian harus berupa angka yang valid.';
+  } else {
+    clearFieldError('adjustment');
+  }
+
+  const notesRequired = adjustmentValid && adjustment !== 0;
+  const notesLabel = $('#field-notes-label');
+  const notesInput = $('#field-notes');
+  notesLabel.textContent = notesRequired ? 'Keterangan *' : 'Keterangan';
+  notesInput.placeholder = notesRequired
+    ? 'Wajib: jelaskan alasan penyesuaian'
+    : 'Opsional: catatan penutupan buku bulan ini';
+  notesInput.required = false;
+  notesInput.minLength = 0;
+  notesInput.setAttribute('aria-required', String(notesRequired));
+  if (!notesRequired) clearFieldError('notes');
+  else if (notesInput.value.trim().length >= 10) clearFieldError('notes');
+
+  const eligibility = closingEligibility(accountId, monthStr);
+  const monthInput = $('#field-closing_month');
+  const monthError = $('#field-closing_month-error');
+  monthError.textContent = eligibility.valid ? '' : eligibility.message;
+  monthInput.classList.toggle('field-invalid', !eligibility.valid && Boolean(monthStr));
+
+  const summary = accountId && monthStr
+    ? monthlySummary(accountId, monthStr)
+    : { startingBalance: 0, inflows: 0, outflows: 0, endingBalance: 0, closed: false };
   $('#field-summary-starting').textContent = money(summary.startingBalance);
   $('#field-summary-inflows').textContent = money(summary.inflows);
   $('#field-summary-outflows').textContent = money(summary.outflows);
@@ -1453,11 +1578,11 @@ function updateMonthlyClosingSummary() {
     $('#field-summary-ending').textContent = money(summary.endingBalance);
     $('#field-summary-ending').className = 'amount';
   } else {
-    const adj = Number($('#field-adjustment').value) || 0;
-    $('#field-summary-ending').textContent = money(summary.startingBalance + summary.inflows - summary.outflows + adj);
-    const diff = summary.startingBalance + summary.inflows - summary.outflows + adj;
+    const diff = summary.startingBalance + summary.inflows - summary.outflows + (adjustmentValid ? adjustment : 0);
+    $('#field-summary-ending').textContent = money(diff);
     $('#field-summary-ending').className = 'amount ' + (diff === 0 ? 'diff-zero' : 'diff-nonzero');
   }
+  $('#save-record').disabled = !eligibility.valid || !adjustmentValid;
 }
 
 function monthlyClosingMarkup() {
@@ -1479,12 +1604,13 @@ function monthlyClosingForm(item = {}) {
   const monthValue = item.closing_month?.slice(0, 7) || state.closingMonth;
   const existing = item.id ? state.monthlyClosings.find((c) => c.id === item.id) : null;
   const summary = existing ? { endingBalance: Number(existing.ending_balance) } : { endingBalance: 0 };
-  return `<label for="field-account_id">Akun kas</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun kas</option>${accountOptions}</select><label for="field-closing_month">Bulan tutup buku</label><input id="field-closing_month" name="closing_month" type="month" value="${monthValue}" required><fieldset class="summary-grid"><legend>Ringkasan otomatis</legend><div class="summary-item"><span class="summary-label">Saldo awal</span><span id="field-summary-starting" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total masuk</span><span id="field-summary-inflows" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total keluar</span><span id="field-summary-outflows" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Penyesuaian</span><input id="field-adjustment" name="adjustment" type="number" step="100" value="0" min="0"></div><div class="summary-item summary-end"><span class="summary-label">Saldo akhir</span><span id="field-summary-ending" class="amount diff-zero">${money(0)}</span></div></fieldset><label for="field-notes">Keterangan</label><textarea id="field-notes" name="notes" maxlength="240" placeholder="Opsional: catatan penutupan buku bulan ini">${escapeHtml(item.notes || '')}</textarea>`;
+  return `<label for="field-account_id">Akun kas</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun kas</option>${accountOptions}</select><label for="field-closing_month">Bulan tutup buku</label><input id="field-closing_month" name="closing_month" type="month" value="${monthValue}" required aria-describedby="field-closing_month-error"><p id="field-closing_month-error" class="inline-field-error" aria-live="polite"></p><fieldset class="summary-grid"><legend>Ringkasan otomatis</legend><div class="summary-item"><span class="summary-label">Saldo awal</span><span id="field-summary-starting" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total masuk</span><span id="field-summary-inflows" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total keluar</span><span class="amount" id="field-summary-outflows">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Penyesuaian</span><input id="field-adjustment" name="adjustment" type="number" step="any" value="0" aria-describedby="field-adjustment-error"><p id="field-adjustment-error" class="inline-field-error" aria-live="polite"></p></div><div class="summary-item summary-end"><span class="summary-label">Saldo akhir</span><span id="field-summary-ending" class="amount diff-zero">${money(0)}</span></div></fieldset><label id="field-notes-label" for="field-notes">Keterangan</label><textarea id="field-notes" name="notes" maxlength="240" placeholder="Opsional: catatan penutupan buku bulan ini">${escapeHtml(item.notes || '')}</textarea><p id="field-notes-error" class="inline-field-error" aria-live="polite"></p>`;
 }
 
 function openEditor(entity, item = null) {
   if (!isAdmin()) return;
   if (entity === 'transaction' && item) return notify('Transaksi yang sudah dicatat tidak dapat diubah. Gunakan Batalkan untuk koreksi.', 'error');
+  if (entity === 'closing' && item) return;
   if (entity === 'request' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum membuat pengajuan.', 'error');
   if (entity === 'transaction' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum mencatat transaksi.', 'error');
   if (entity === 'cash-count' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum mencatat kas opname.', 'error');
@@ -1612,14 +1738,25 @@ async function saveRecord(event) {
     };
     if (!id) payload.created_by = state.profile.id;
   } else if (entity === 'closing') {
-    const closed = state.monthlyClosings.find((c) => c.account_id === values.account_id && c.closing_month.slice(0, 7) === values.closing_month);
-    if (closed && !id) {
-      notify('Buku bulan ini sudah ditutup untuk akun tersebut.', 'error');
+    const eligibility = closingEligibility(values.account_id, values.closing_month);
+    if (!eligibility.valid) {
+      updateMonthlyClosingSummary();
+      showFieldError('closing_month', eligibility.message);
+      return;
+    }
+    const adjustmentInput = $('#field-adjustment');
+    const adjustment = values.adjustment?.trim() === '' ? 0 : Number(values.adjustment);
+    if (!adjustmentInput.validity.valid || !Number.isFinite(adjustment)) {
+      showFieldError('adjustment', 'Penyesuaian harus berupa angka yang valid.');
+      return;
+    }
+    const notes = values.notes?.trim() || '';
+    if (adjustment !== 0 && notes.length < 10) {
+      showFieldError('notes', 'Keterangan wajib diisi karena ada penyesuaian (minimal 10 karakter).');
       return;
     }
     table = 'monthly_closings';
     const summary = monthlySummary(values.account_id, values.closing_month);
-    const adjustment = Number(values.adjustment) || 0;
     const endingBalance = summary.startingBalance + summary.inflows - summary.outflows + adjustment;
     payload = {
       account_id: values.account_id,
@@ -1630,7 +1767,7 @@ async function saveRecord(event) {
       adjustment,
       ending_balance: endingBalance,
       closed_by: state.profile.id,
-      notes: values.notes?.trim() || null
+      notes: notes || null
     };
   } else {
     table = 'petty_cash_transactions';
@@ -1649,12 +1786,24 @@ async function saveRecord(event) {
   const button = $('#save-record');
   button.disabled = true;
   button.textContent = 'Menyimpan...';
-  const result = entity === 'transaction'
-    ? await insertTransactionWithEvidence(payload, evidenceFile)
-    : id
-      ? await supabaseClient.from(table).update(payload).eq('id', id)
-      : await supabaseClient.from(table).insert(payload);
-  button.disabled = false;
+  let result;
+  if (entity === 'closing') {
+    try {
+      result = await supabaseClient.from(table).insert(payload);
+    } catch (error) {
+      button.textContent = 'Simpan';
+      button.disabled = !closingEligibility(values.account_id, values.closing_month).valid;
+      showFieldError('closing_month', errorMessage(error));
+      return;
+    }
+  } else {
+    result = entity === 'transaction'
+      ? await insertTransactionWithEvidence(payload, evidenceFile)
+      : id
+        ? await supabaseClient.from(table).update(payload).eq('id', id)
+        : await supabaseClient.from(table).insert(payload);
+  }
+  button.disabled = entity === 'closing' ? !closingEligibility(values.account_id, values.closing_month).valid : false;
   button.textContent = 'Simpan';
   if (result.error) {
     const displayedError = errorMessage(result.error);
@@ -1662,6 +1811,23 @@ async function saveRecord(event) {
     if (isInsufficientBalance) {
       $('#record-dialog').close();
       window.setTimeout(() => notify(balanceErrorMessage(displayedError), 'error'), 220);
+      return;
+    }
+    if (entity === 'closing') {
+      const lowerError = displayedError.toLowerCase();
+      if (/sudah ditutup|duplicate key|unique constraint/.test(lowerError)) {
+        showFieldError('closing_month', 'Buku bulan ini untuk akun tersebut sudah ditutup');
+      } else if (/keterangan|notes/.test(lowerError)) {
+        showFieldError('notes', 'Keterangan wajib diisi karena ada penyesuaian (minimal 10 karakter).');
+      } else if (/akhir bulan/.test(lowerError)) {
+        updateMonthlyClosingSummary();
+        showFieldError('closing_month', closingEligibility(values.account_id, values.closing_month).message || displayedError);
+      } else if (/bulan sebelumnya|harus ditutup|urutan/.test(lowerError)) {
+        updateMonthlyClosingSummary();
+        showFieldError('closing_month', closingEligibility(values.account_id, values.closing_month).message || displayedError);
+      } else {
+        showFieldError('closing_month', displayedError);
+      }
       return;
     }
     if (entity === 'transaction') {
@@ -1870,7 +2036,11 @@ document.addEventListener('input', (event) => {
   if (event.target.matches('#field-physical-amount') && $('#record-form').dataset.entity === 'cash-count') {
     updateCashCountDifference();
   }
-  if (event.target.matches('#field-notes')) clearFieldError('notes');
+  if (event.target.matches('#field-notes')) {
+    const isClosing = $('#record-form')?.dataset.entity === 'closing';
+    const adjustment = Number($('#field-adjustment')?.value || 0);
+    if (!isClosing || adjustment === 0 || event.target.value.trim().length >= 10) clearFieldError('notes');
+  }
   if ($('#record-form') && $('#record-form').dataset.entity === 'closing' && event.target.matches('#field-adjustment')) {
     updateMonthlyClosingSummary();
   }

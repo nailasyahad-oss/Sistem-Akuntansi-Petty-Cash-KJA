@@ -141,7 +141,9 @@ Transaksi lama tetap valid dengan metadata bukti `NULL` dan ditampilkan sebagai 
 
 ### Tutup Buku Bulanan
 - ADMIN menutup buku per akun per bulan (saldo awal, total masuk/keluar, penyesuaian, saldo akhir).
-- Rekaman yang sudah ditutup ditampilkan sebagai riwayat/terkunci di UI.
+- Hanya dapat dilakukan pada atau sesudah hari terakhir bulan; bulan beraktivitas sebelumnya harus ditutup lebih dahulu.
+- Penyesuaian wajib disertai keterangan minimal 10 karakter. Setiap akun hanya dapat ditutup sekali per bulan dan rekaman tidak dapat diubah atau dihapus.
+- Rekaman yang sudah ditutup ditampilkan sebagai riwayat/terkunci di UI; saldo akhir penutupan menjadi dasar saldo bulan berikutnya.
 
 ### Laporan
 - **Ringkasan:** ringkasan bulanan (kas masuk/keluar periode, saldo seluruh akun, rincian aktivitas).

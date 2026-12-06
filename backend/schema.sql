@@ -972,10 +972,135 @@ create table if not exists public.monthly_closings (
   notes text
 );
 
-create unique index if not exists monthly_closings_account_month_idx
-  on public.monthly_closings (account_id, closing_month);
+drop index if exists public.monthly_closings_account_month_idx;
+create unique index if not exists monthly_closings_account_month_period_idx
+  on public.monthly_closings (account_id, (date_trunc('month', closing_month::timestamp)::date));
 create index if not exists monthly_closings_closed_at_idx
   on public.monthly_closings (closed_at desc);
+
+alter table public.monthly_closings
+  drop constraint if exists monthly_closings_adjustment_notes_check;
+alter table public.monthly_closings
+  add constraint monthly_closings_adjustment_notes_check
+  check (
+    adjustment <> 'NaN'::numeric
+    and (adjustment = 0 or length(btrim(coalesce(notes, ''))) >= 10)
+  );
+
+create or replace function public.guard_monthly_closing()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  jakarta_today date;
+  month_start date;
+  month_end date;
+  earliest_activity_month date;
+  missing_month date;
+begin
+  if tg_op <> 'INSERT' then
+    raise exception 'Rekaman tutup buku tidak dapat diubah atau dihapus.'
+      using errcode = '42501';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('monthly_closings'), hashtext(new.account_id::text));
+
+  month_start := date_trunc('month', new.closing_month::timestamp)::date;
+  month_end := (month_start + interval '1 month' - interval '1 day')::date;
+  jakarta_today := (now() at time zone 'Asia/Jakarta')::date;
+
+  if new.adjustment = 'NaN'::numeric
+    or (new.adjustment <> 0 and length(btrim(coalesce(new.notes, ''))) < 10) then
+    raise exception 'Keterangan wajib diisi karena ada penyesuaian (minimal 10 karakter).'
+      using errcode = '22023';
+  end if;
+
+  if month_end > jakarta_today then
+    raise exception 'Tutup buku hanya bisa dilakukan pada akhir bulan (mulai tanggal %).',
+      to_char(month_end, 'DD Mon YYYY')
+      using errcode = '22023';
+  end if;
+
+  if exists (
+    select 1
+    from public.monthly_closings c
+    where c.account_id = new.account_id
+      and date_trunc('month', c.closing_month::timestamp)::date = month_start
+  ) then
+    raise exception 'Buku bulan ini untuk akun tersebut sudah ditutup'
+      using errcode = '23505';
+  end if;
+
+  select min(activity_month)
+    into earliest_activity_month
+  from (
+    select date_trunc('month', t.transaction_date::timestamp)::date as activity_month
+    from public.petty_cash_transactions t
+    where t.account_id = new.account_id
+      and t.transaction_date < month_start
+    union all
+    select date_trunc(
+      'month',
+      (r.reviewed_at at time zone 'Asia/Jakarta')::date::timestamp
+    )::date as activity_month
+    from public.petty_cash_requests r
+    where r.account_id = new.account_id
+      and r.status = 'approved'
+      and r.reviewed_at is not null
+      and (r.reviewed_at at time zone 'Asia/Jakarta')::date < month_start
+  ) activity;
+
+  if earliest_activity_month is not null then
+    month_start := earliest_activity_month;
+    while month_start < date_trunc('month', new.closing_month::timestamp)::date loop
+      if exists (
+        select 1
+        from (
+          select 1
+          from public.petty_cash_transactions t
+          where t.account_id = new.account_id
+            and date_trunc('month', t.transaction_date::timestamp)::date = month_start
+          union all
+          select 1
+          from public.petty_cash_requests r
+          where r.account_id = new.account_id
+            and r.status = 'approved'
+            and r.reviewed_at is not null
+            and date_trunc(
+              'month',
+              (r.reviewed_at at time zone 'Asia/Jakarta')::date::timestamp
+            )::date = month_start
+        ) month_activity
+      ) and not exists (
+        select 1
+        from public.monthly_closings c
+        where c.account_id = new.account_id
+          and date_trunc('month', c.closing_month::timestamp)::date = month_start
+      ) then
+        missing_month := month_start;
+        exit;
+      end if;
+      month_start := (month_start + interval '1 month')::date;
+    end loop;
+  end if;
+
+  if missing_month is not null then
+    raise exception 'Tutup buku bulan % harus diselesaikan lebih dahulu.',
+      to_char(missing_month, 'YYYY-MM')
+      using errcode = '23514';
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.guard_monthly_closing() from public, anon, authenticated;
+drop trigger if exists monthly_closings_guard on public.monthly_closings;
+create trigger monthly_closings_guard
+before insert or update or delete on public.monthly_closings
+for each row execute function public.guard_monthly_closing();
 
 drop policy if exists monthly_closings_read_authenticated on public.monthly_closings;
 drop policy if exists monthly_closings_insert_admin on public.monthly_closings;
@@ -988,6 +1113,7 @@ create policy monthly_closings_insert_admin
   with check (public.current_app_role() = 'ADMIN' and closed_by = auth.uid());
 
 -- Hanya SELECT dan INSERT; rekaman tutup buku tidak dapat diubah atau dihapus.
+revoke update, delete on public.monthly_closings from public, anon, authenticated;
 grant select, insert on public.monthly_closings to authenticated;
 
 alter table public.users enable row level security;
