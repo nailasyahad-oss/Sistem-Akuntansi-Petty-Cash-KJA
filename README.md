@@ -12,7 +12,7 @@ Aplikasi web untuk mengelola akun kas kecil, pengajuan pengisian dana, persetuju
 
 - **Frontend:** HTML, CSS (`frontend/style.new.css`), dan JavaScript modular (`frontend/script.js` + modul pendukung).
 - **Database & Auth:** Supabase PostgreSQL dan Supabase Auth (email/password).
-- **Bukti transaksi:** Supabase Storage privat (`transaction-evidence`) dan Edge Function untuk validasi file.
+- **Bukti transaksi:** Supabase Storage privat (`transaction-evidence`) dengan validasi frontend, policy/trigger backend.
 - **Akses data:** Supabase JavaScript client v2 dari browser (`@supabase/supabase-js@2` via CDN).
 - **Ekspor (lazy-load via CDN):** SheetJS `xlsx@0.18.5` (Excel) dan `jspdf@2.5.1` + `jspdf-autotable@3.5.3` (PDF). Pustaka dimuat saat aksi ekspor dan memerlukan koneksi internet.
 - **Hosting demo:** GitHub Pages dari branch `main` (root).
@@ -96,7 +96,7 @@ File disimpan secara privat di bucket Supabase Storage `transaction-evidence`; n
 Untuk mengaktifkan fitur di project Supabase:
 
 1. Terapkan `backend/schema.sql` pada SQL Editor agar bucket privat, batas ukuran/jenis, metadata, policy, dan trigger validasi transaksi dibuat.
-2. Deploy fungsi `upload-transaction-evidence` dengan Supabase CLI dari root project: `supabase functions deploy upload-transaction-evidence`. Fungsi memeriksa role ADMIN, ukuran, ekstensi, MIME, dan signature isi file sebelum mengunggah. Daftar CORS mencakup domain GitHub Pages project ini, `localhost:4173`, `127.0.0.1:4173`, dan origin `null` untuk pembukaan `file://`; sesuaikan jika frontend dihosting pada domain lain.
+2. Edge Function bersifat opsional untuk validasi tambahan; frontend saat ini mengunggah langsung ke Supabase Storage sesuai policy bucket Administrator. Semua penyimpanan transaksi tetap divalidasi oleh trigger database pada metadata dan objek yang ada di Storage.
 
 Transaksi lama tetap valid dengan metadata bukti `NULL` dan ditampilkan sebagai “Tidak ada bukti”. Pengajuan pengisian saldo hanya membuat jurnal kas masuk melalui persetujuan Manager, bukan transaksi pengeluaran; alur pengajuan tidak diubah oleh kewajiban bukti transaksi ini.
 

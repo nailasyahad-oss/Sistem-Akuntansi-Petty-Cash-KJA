@@ -1084,49 +1084,38 @@ function openEditor(entity, item = null) {
 
 async function insertTransactionWithEvidence(payload, file) {
   const transactionId = crypto.randomUUID();
+  const extension = file.name.split('.').pop()?.toLowerCase();
+  const storagePath = `${transactionId}/${Date.now()}-${crypto.randomUUID()}.${extension}`;
   let uploadedPath = null;
   try {
-    const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
-    if (sessionError) throw sessionError;
-    if (!sessionData.session) throw new Error('Sesi berakhir. Silakan masuk kembali.');
-    const uploadForm = new FormData();
-    uploadForm.append('transaction_id', transactionId);
-    uploadForm.append('file', file, file.name);
-    const uploadResponse = await fetch(`${SUPABASE_URL}/functions/v1/upload-transaction-evidence`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${sessionData.session.access_token}`,
-        apikey: SUPABASE_ANON_KEY
-      },
-      body: uploadForm
-    });
-    const uploadText = await uploadResponse.text();
-    let uploadResult;
-    try {
-      uploadResult = JSON.parse(uploadText);
-    } catch {
-      throw new Error(`Layanan unggah bukti tidak tersedia (HTTP ${uploadResponse.status}).`);
+    const validation = await validateEvidenceFile(file);
+    if (validation.error) throw new Error(validation.error);
+    const { error: uploadError } = await supabaseClient.storage
+      .from('transaction-evidence')
+      .upload(storagePath, file, {
+        contentType: validation.type,
+        cacheControl: '3600',
+        upsert: false
+      });
+    if (uploadError) {
+      const detail = String(uploadError.message || '');
+      if (/row-level security|permission denied|policy/i.test(detail)) {
+        throw new Error('Bukti gagal diunggah: akses penyimpanan belum aktif. Terapkan migrasi backend/schema.sql di Supabase SQL Editor.');
+      }
+      if (/bucket.*not found|not found.*bucket/i.test(detail)) {
+        throw new Error('Bukti gagal diunggah: bucket transaction-evidence belum dibuat. Terapkan migrasi backend/schema.sql.');
+      }
+      throw new Error(`Bukti gagal diunggah: ${errorMessage(uploadError)}`);
     }
-    if (!uploadResponse.ok) {
-      throw new Error(uploadResult.error || `Bukti gagal diunggah (HTTP ${uploadResponse.status}).`);
-    }
-    const storagePath = uploadResult?.path;
-    if (typeof storagePath === 'string') uploadedPath = storagePath;
-    if (typeof storagePath !== 'string' || !uploadResult.name || !uploadResult.type || !uploadResult.size) {
-      throw new Error('Respons layanan unggah bukti tidak lengkap.');
-    }
-    if (uploadResult.name !== file.name || uploadResult.size !== file.size
-      || !Object.values(evidenceMimeByExtension).includes(uploadResult.type)) {
-      throw new Error('Metadata bukti dari layanan unggah tidak sesuai.');
-    }
+    uploadedPath = storagePath;
 
     const result = await supabaseClient.from('petty_cash_transactions').insert({
       ...payload,
       id: transactionId,
       evidence_path: storagePath,
-      evidence_name: uploadResult.name,
-      evidence_type: uploadResult.type,
-      evidence_size: uploadResult.size
+      evidence_name: file.name,
+      evidence_type: validation.type,
+      evidence_size: file.size
     });
     if (result.error) {
       const { error: cleanupError } = await supabaseClient.storage
@@ -1154,6 +1143,7 @@ async function insertTransactionWithEvidence(payload, file) {
 
 async function saveRecord(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   if (!state.editing) return;
   const { entity, id } = state.editing;
   if (entity === 'transaction' && id) {
@@ -1170,7 +1160,7 @@ async function saveRecord(event) {
       return;
     }
   }
-  const formData = new FormData(event.currentTarget);
+  const formData = new FormData(form);
   const values = Object.fromEntries(formData.entries());
   let table;
   let payload;

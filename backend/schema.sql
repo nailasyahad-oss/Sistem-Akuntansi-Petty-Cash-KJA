@@ -186,6 +186,13 @@ create policy transaction_evidence_read_authenticated
     and public.current_app_role() in ('ADMIN', 'MANAGER')
   );
 
+create policy transaction_evidence_insert_admin
+  on storage.objects for insert to authenticated
+  with check (
+    bucket_id = 'transaction-evidence'
+    and public.current_app_role() = 'ADMIN'
+  );
+
 create policy transaction_evidence_delete_unreferenced_admin
   on storage.objects for delete to authenticated
   using (
