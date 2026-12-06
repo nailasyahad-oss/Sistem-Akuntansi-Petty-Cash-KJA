@@ -36,8 +36,8 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       const reason = reasonField.value.trim();
-      if (!transactionId || reason.length < 5) {
-        reasonField.setCustomValidity(reason.length < 5 ? 'Alasan pembatalan minimal 5 karakter.' : 'Pilih transaksi yang akan dibatalkan.');
+      if (!transactionId || reason.length < 10) {
+        reasonField.setCustomValidity(reason.length < 10 ? 'Alasan pembatalan minimal 10 karakter.' : 'Pilih transaksi yang akan dibatalkan.');
         reasonField.reportValidity();
         reasonField.setCustomValidity('');
         return;

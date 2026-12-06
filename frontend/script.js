@@ -47,6 +47,9 @@ const userName = (id) => state.users.find((user) => user.id === id)?.full_name |
 const accountName = (id) => state.accounts.find((account) => account.id === id)?.name || 'Akun dihapus';
 const categoryName = (id) => state.categories.find((category) => category.id === id)?.name || 'Tanpa kategori';
 const roleLabel = () => isAdmin() ? 'ADMIN' : 'MANAGER';
+const dateTimeLabel = (value) => value
+  ? new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+  : '-';
 
 const navItems = [
   { id: 'dashboard', label: 'Ringkasan', icon: '⌂', roles: ['ADMIN', 'MANAGER'] },
@@ -830,7 +833,15 @@ function transactionRows(list, compact = false) {
     const evidenceCell = item.evidence_path
       ? `<button class="evidence-link" type="button" data-evidence-id="${item.id}"><span aria-hidden="true">▧</span> Lihat bukti</button>`
       : '<span class="cell-sub no-evidence">Tidak ada bukti</span>';
-    return `<tr class="${rowClass}"><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td>${evidenceCell}</td><td><div class="row-actions">${actions}</div></td>`}</tr>`;
+    const voidReason = isVoided
+      ? (item.void_reason?.trim()
+        ? `<span class="void-row-reason" title="${escapeHtml(item.void_reason)}">${escapeHtml(item.void_reason)}</span>`
+        : '<span class="void-row-reason missing">Alasan tidak tercatat</span>')
+      : '';
+    const rowAttributes = compact
+      ? ''
+      : ` tabindex="0" role="button" aria-label="Buka detail transaksi ${escapeHtml(item.description)}" data-detail-transaction-id="${item.id}"`;
+    return `<tr class="${rowClass}"${rowAttributes}><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}${voidReason}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td>${evidenceCell}</td><td><div class="row-actions">${actions}</div></td>`}</tr>`;
   }).join('');
 }
 
@@ -872,6 +883,134 @@ async function openEvidencePreview(transaction) {
     preview.innerHTML = '<p class="inline-error">Bukti transaksi tidak dapat dimuat. Coba kembali beberapa saat lagi.</p>';
     notify(`Bukti transaksi tidak dapat dibuka: ${errorMessage(error)}`, 'error');
   }
+}
+
+async function loadTransactionJournal(transactionId) {
+  const { data: entries, error: entriesError } = await supabaseClient
+    .from('journal_entries')
+    .select('id, source_type, source_sequence, entry_date, description')
+    .eq('source_id', transactionId)
+    .order('source_sequence', { ascending: true });
+  if (entriesError) throw entriesError;
+
+  const list = entries || [];
+  if (!list.length) return { entries: [], reversal: null };
+  const ids = list.map((entry) => entry.id);
+  const { data: details, error: detailsError } = await supabaseClient
+    .from('journal_details')
+    .select('journal_entry_id, line_number, debit, credit, chart_of_accounts(code,name)')
+    .in('journal_entry_id', ids)
+    .order('line_number', { ascending: true });
+  if (detailsError) throw detailsError;
+
+  const enriched = list.map((entry) => ({
+    ...entry,
+    lines: (details || [])
+      .filter((detail) => detail.journal_entry_id === entry.id)
+      .map((detail) => ({
+        line_number: detail.line_number,
+        debit: Number(detail.debit || 0),
+        credit: Number(detail.credit || 0),
+        code: detail.chart_of_accounts?.code || '',
+        name: detail.chart_of_accounts?.name || ''
+      }))
+  }));
+  return {
+    entries: enriched,
+    reversal: enriched.find((entry) => entry.source_type === 'PETTY_CASH_VOID') || null
+  };
+}
+
+function transactionJournalMarkup(journal) {
+  if (!journal.entries.length) {
+    return '<span class="cell-sub">Jurnal belum tersedia.</span>';
+  }
+  return journal.entries.map((entry) => {
+    const isReverse = entry.source_type === 'PETTY_CASH_VOID';
+    const lines = entry.lines.map((line) => {
+      const side = line.debit > 0 ? 'Debit' : 'Kredit';
+      const amount = line.debit > 0 ? line.debit : line.credit;
+      return `<div class="detail-journal-line"><span>${side}</span><strong>${escapeHtml(line.code)} ${escapeHtml(line.name)}</strong><strong class="amount">${money(amount)}</strong></div>`;
+    }).join('');
+    return `<div class="detail-journal-entry ${isReverse ? 'reversal' : ''}"><div class="detail-journal-heading"><strong>${isReverse ? 'Jurnal pembalik' : 'Jurnal transaksi'}</strong><span class="cell-sub">${escapeHtml(entry.description)}</span></div>${lines}</div>`;
+  }).join('');
+}
+
+async function openTransactionDetail(transactionId) {
+  const transaction = state.transactions.find((item) => item.id === transactionId);
+  if (!transaction) return;
+  const dialog = $('#transaction-detail-dialog');
+  const body = $('#transaction-detail-body');
+  body.innerHTML = '<p class="cell-sub">Memuat detail transaksi...</p>';
+  dialog.showModal();
+
+  const chart = Array.isArray(state.chartOfAccounts) ? state.chartOfAccounts : [];
+  const category = (state.categories || []).find((item) => item.id === transaction.category_id);
+  const expenseCoa = chart.find((item) => item.id === transaction.coa_id && item.type === 'EXPENSE')
+    || chart.find((item) => item.id === category?.coa_id && item.type === 'EXPENSE');
+  const cashCoa = chart.find((item) => item.code === '1-1001');
+  let journal;
+  try {
+    journal = await loadTransactionJournal(transaction.id);
+  } catch (error) {
+    journal = { entries: [], reversal: null };
+    notify(`Jurnal transaksi tidak dapat dimuat: ${errorMessage(error)}`, 'error');
+  }
+
+  if (!journal.entries.length && transaction.transaction_type !== 'IN') {
+    journal = {
+      entries: [{
+        id: 'fallback',
+        source_type: 'PETTY_CASH_OUT',
+        description: 'Jurnal kas keluar',
+        lines: [
+          { line_number: 1, debit: Number(transaction.amount), credit: 0, code: expenseCoa?.code || '', name: expenseCoa?.name || 'Beban Operasional' },
+          { line_number: 2, debit: 0, credit: Number(transaction.amount), code: cashCoa?.code || '1-1001', name: cashCoa?.name || 'Kas Kecil' }
+        ]
+      }],
+      reversal: null
+    };
+  }
+
+  const creator = state.users.find((item) => item.id === transaction.created_by);
+  const creatorRole = creator?.role === 'ADMIN' ? 'Administrator' : creator?.role === 'MANAGER' ? 'Manager' : '';
+  const voider = state.users.find((item) => item.id === transaction.voided_by);
+  const voiderRole = voider?.role === 'ADMIN' ? 'Administrator' : voider?.role === 'MANAGER' ? 'Manager' : '';
+  const isVoided = transaction.status === 'void';
+  const voidBanner = isVoided ? '<div class="detail-void-banner"><span class="badge badge-void">Dibatalkan</span></div>' : '';
+  const voidReason = transaction.void_reason?.trim()
+    ? escapeHtml(transaction.void_reason)
+    : '<span class="detail-muted">Alasan tidak tercatat</span>';
+  const voidSection = isVoided
+    ? `<section class="detail-section detail-void-section"><h3>Informasi pembatalan</h3><dl class="detail-grid"><div><dt>Alasan pembatalan</dt><dd>${voidReason}</dd></div><div><dt>Dibatalkan oleh</dt><dd>${escapeHtml(voider?.full_name || 'Tidak diketahui')}${voiderRole ? ` · ${escapeHtml(voiderRole)}` : ''}</dd></div><div><dt>Waktu pembatalan</dt><dd>${escapeHtml(dateTimeLabel(transaction.voided_at))}</dd></div></dl></section>`
+    : '';
+  const evidence = transaction.evidence_path
+    ? `<button class="evidence-link" type="button" data-detail-evidence-id="${escapeHtml(transaction.id)}"><span aria-hidden="true">▧</span> Lihat bukti</button>`
+    : '<span class="detail-muted">Tidak ada bukti</span>';
+  const reversalNote = journal.reversal
+    ? '<p class="cell-sub">Jurnal pembalik tersedia pada bagian Jurnal lengkap.</p>'
+    : (isVoided ? '<p class="cell-sub">Informasi jurnal pembalik belum tersedia.</p>' : '');
+
+  body.innerHTML = `${voidBanner}<dl class="detail-grid detail-primary-grid">
+    <div><dt>Uraian</dt><dd>${escapeHtml(transaction.description)}</dd></div>
+    <div><dt>Tanggal transaksi</dt><dd>${escapeHtml(dateLabel(transaction.transaction_date))}</dd></div>
+    <div><dt>Nominal</dt><dd class="amount">${money(transaction.amount)}</dd></div>
+    <div><dt>Jenis</dt><dd><span class="badge ${transaction.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transaction.transaction_type === 'IN' ? 'Kas masuk' : 'Kas keluar'}</span></dd></div>
+    <div><dt>Akun kas</dt><dd>${escapeHtml(accountName(transaction.account_id))}</dd></div>
+    <div><dt>Kategori</dt><dd>${escapeHtml(categoryName(transaction.category_id))}</dd></div>
+    <div><dt>Nomor/ID transaksi</dt><dd class="detail-id">${escapeHtml(transaction.id)}</dd></div>
+    <div><dt>Dicatat oleh</dt><dd>${escapeHtml(creator?.full_name || 'Tidak diketahui')}${creatorRole ? ` · ${escapeHtml(creatorRole)}` : ''}</dd></div>
+    <div><dt>Waktu pencatatan</dt><dd>${escapeHtml(dateTimeLabel(transaction.created_at))}</dd></div>
+    <div><dt>Bukti transaksi</dt><dd>${evidence}</dd></div>
+  </dl>
+  <section class="detail-section"><h3>Jurnal lengkap</h3>${transactionJournalMarkup(journal)}${reversalNote}</section>
+  ${voidSection}`;
+
+  const evidenceButton = body.querySelector('[data-detail-evidence-id]');
+  evidenceButton?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openEvidencePreview(transaction);
+  });
 }
 
 function dashboardMarkup() {
@@ -922,7 +1061,7 @@ function filteredTransactions() {
 
 function transactionsMarkup() {
   const addButton = isAdmin() ? '<button class="button button-primary" data-action="new" data-entity="transaction">＋ Catat transaksi</button>' : '';
-  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div>
+  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div><p class="transaction-click-hint">Klik baris untuk melihat detail</p>
     <section class="panel"><div class="table-wrap"><table class="transactions-table"><thead><tr><th>Uraian</th><th>Jurnal</th><th>Akun kas</th><th>Jenis</th><th>Kategori</th><th>Nominal</th><th>Bukti</th><th>Tindakan</th></tr></thead><tbody>${transactionRows(filteredTransactions())}</tbody></table></div></section>`;
 }
 
@@ -1323,8 +1462,18 @@ $('#main-nav').addEventListener('click', (event) => {
 $('#content').addEventListener('click', async (event) => {
   const evidenceButton = event.target.closest('[data-evidence-id]');
   if (evidenceButton) {
+    event.stopPropagation();
     const transaction = state.transactions.find((item) => item.id === evidenceButton.dataset.evidenceId);
     if (transaction?.evidence_path) await openEvidencePreview(transaction);
+    return;
+  }
+  const actionButton = event.target.closest('[data-action]');
+  if (actionButton) {
+    event.stopPropagation();
+  }
+  const detailRow = event.target.closest('[data-detail-transaction-id]');
+  if (detailRow && !actionButton) {
+    await openTransactionDetail(detailRow.dataset.detailTransactionId);
     return;
   }
   const viewButton = event.target.closest('[data-view]');
@@ -1404,9 +1553,9 @@ async function toggleCategory(id, wasActive) {
 
 async function voidTransaction(id) {
   if (!isAdmin()) return;
-  const reason = window.prompt('Masukkan alasan pembatalan (minimal 5 karakter):');
-  if (reason !== null && (!reason.trim() || reason.trim().length < 5)) {
-    notify('Alasan pembatalan wajib diisi minimal 5 karakter.', 'error');
+  const reason = window.prompt('Masukkan alasan pembatalan (minimal 10 karakter):');
+  if (reason !== null && (!reason.trim() || reason.trim().length < 10)) {
+    notify('Alasan pembatalan wajib diisi minimal 10 karakter.', 'error');
     return;
   }
   if (!reason) return;
@@ -1527,11 +1676,32 @@ $('#evidence-dialog').addEventListener('cancel', (event) => {
   event.preventDefault();
   event.currentTarget.close();
 });
+$('#transaction-detail-dialog').addEventListener('click', (event) => {
+  if (event.target === event.currentTarget || event.target.closest('[data-detail-close]')) {
+    event.currentTarget.close();
+  }
+});
+$('#transaction-detail-dialog').addEventListener('cancel', (event) => {
+  event.preventDefault();
+  event.currentTarget.close();
+});
 document.addEventListener('keydown', (event) => {
   const dialog = $('#evidence-dialog');
   if (event.key === 'Escape' && dialog.open) {
     event.preventDefault();
     dialog.close();
+    return;
+  }
+  const detailDialog = $('#transaction-detail-dialog');
+  if (event.key === 'Escape' && detailDialog.open) {
+    event.preventDefault();
+    detailDialog.close();
+    return;
+  }
+  const detailRow = event.target.closest('[data-detail-transaction-id]');
+  if (detailRow && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    openTransactionDetail(detailRow.dataset.detailTransactionId);
   }
 });
 

@@ -678,8 +678,8 @@ begin
     raise exception 'Akses ditolak. Hanya admin yang dapat membatalkan transaksi.' using errcode = '42501';
   end if;
 
-  if nullif(btrim(p_reason), '') is null or length(btrim(p_reason)) < 5 then
-    raise exception 'Alasan pembatalan wajib diisi minimal 5 karakter.' using errcode = '22023';
+  if nullif(btrim(p_reason), '') is null or length(btrim(p_reason)) < 10 then
+    raise exception 'Alasan pembatalan wajib diisi minimal 10 karakter.' using errcode = '22023';
   end if;
 
   update public.petty_cash_transactions
@@ -1300,6 +1300,13 @@ begin
       using errcode = '42501';
   end if;
 
+  if new.status = 'posted'
+    and new.void_reason is distinct from old.void_reason
+    and old.status = 'posted' then
+    raise exception 'Alasan pembatalan tidak dapat diubah atau disimpan tanpa pembatalan.'
+      using errcode = '42501';
+  end if;
+
   if new.amount is distinct from old.amount then
     raise exception 'Nominal transaksi tidak boleh diubah. Batalkan transaksi dan catat koreksi baru.'
       using errcode = '42501';
@@ -1308,7 +1315,7 @@ begin
   if old.status = 'posted' and new.status = 'void' and (
     public.current_app_role() <> 'ADMIN'
     or nullif(btrim(new.void_reason), '') is null
-    or length(btrim(new.void_reason)) < 5
+    or length(btrim(new.void_reason)) < 10
     or new.voided_by is distinct from auth.uid()
     or new.voided_at is null
   ) then
