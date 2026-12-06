@@ -398,7 +398,7 @@ function bukuKasMarkup() {
    let runningBalance = 0;
    if (state.bukuKasMode === 'monthly') {
       if (!entries.length) {
-        return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table"><thead><tr><th>Bulan</th><th>Kas masuk</th><th>Kas keluar</th><th>Jumlah keluar</th><th>Saldo berjalan</th></tr></thead><tbody></tbody></table></div>`;
+        return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table buku-kas-monthly-table"><thead><tr><th>Bulan</th><th>Debet</th><th>Kredit</th><th>Jumlah keluar</th><th>Saldo berjalan</th></tr></thead><tbody></tbody></table></div>`;
       }
       const months = {};
     entries.forEach((e) => {
@@ -412,7 +412,7 @@ function bukuKasMarkup() {
       runningBalance += d.in - d.out;
       return `<tr><td>${m}</td><td class="amount diff-zero">${money(d.in)}</td><td class="amount diff-nonzero">${money(d.out)}</td><td>${d.count}</td><td class="amount running-balance">${money(runningBalance)}</td></tr>`;
     });
-    return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table"><thead><tr><th>Bulan</th><th>Kas masuk</th><th>Kas keluar</th><th>Jumlah keluar</th><th>Saldo berjalan</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+    return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table buku-kas-monthly-table"><thead><tr><th>Bulan</th><th>Debet</th><th>Kredit</th><th>Jumlah keluar</th><th>Saldo berjalan</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
   const rows = entries.map((e) => {
     const isVoid = e.isVoid;
@@ -421,10 +421,9 @@ function bukuKasMarkup() {
     if (e.type === 'IN') runningBalance += e.amount;
     else if (!isVoid) runningBalance -= e.amount;
     const rowClass = isVoid ? 'voided' : '';
-    const jenisBadge = isVoid ? '<span class="badge badge-void-small">VOID</span>' : (e.type === 'IN' ? '<span class="badge badge-approved">Kas masuk</span>' : '<span class="badge badge-pending">Kas keluar</span>');
-    return `<tr class="${rowClass}"><td>${dateShortID(e.date)}${isVoid ? ' <span class="badge-void-small">VOID</span>' : ''}</td><td>${escapeHtml(e.description)}</td><td>${escapeHtml(e.categoryName)}</td><td class="amount">${masukDisplay}</td><td class="amount ${isVoid ? 'voided-cell' : ''}">${keluarDisplay}</td><td>${jenisBadge}</td><td class="amount running-balance ${isVoid ? 'voided-cell' : ''}">${money(runningBalance)}</td></tr>`;
+    return `<tr class="${rowClass}"><td>${dateShortID(e.date)}${isVoid ? ' <span class="badge-void-small">VOID</span>' : ''}</td><td>${escapeHtml(e.description)}</td><td>${escapeHtml(e.categoryName)}</td><td class="amount">${masukDisplay}</td><td class="amount ${isVoid ? 'voided-cell' : ''}">${keluarDisplay}</td><td class="amount running-balance ${isVoid ? 'voided-cell' : ''}">${money(runningBalance)}</td></tr>`;
   });
-  return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table"><thead><tr><th>Tanggal</th><th>Uraian</th><th>Kategori</th><th>Masuk</th><th>Keluar</th><th>Jenis</th><th>Saldo berjalan</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  return bukuKasHeader() + `<div class="table-scroll"><table class="buku-kas-table buku-kas-daily-table"><thead><tr><th>Tanggal</th><th>Uraian</th><th>Kategori</th><th>Debet</th><th>Kredit</th><th>Saldo berjalan</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
 function bukuKasHeader() {

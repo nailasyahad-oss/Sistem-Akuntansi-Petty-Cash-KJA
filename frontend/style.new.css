@@ -385,11 +385,14 @@ input[type="checkbox"], input[type="radio"] { width: auto; height: auto; min-hei
 .report-page td.amount.in { color: #2f6f4f; }
 .report-page th:not(:first-child) { text-align: right; }
 .report-page th:first-child { text-align: left; }
-.report-page .buku-kas-table td .badge-pending { color: var(--maroon); background: #fde9e2; }
-.report-page .buku-kas-table td .badge-approved { color: #2f6f4f; background: #d7f0de; }
 .buku-kas-table td .voided-cell { text-decoration: line-through; opacity: 0.6; }
 .buku-kas-table td .badge-void-small { color: var(--red); background: #fde2e1; font-size: 9px; padding: 1px 6px; border-radius: 4px; }
 .running-balance { font-weight: 700; font-variant-numeric: tabular-nums; }
+.workspace .report-page .table-scroll .buku-kas-daily-table { min-width: 760px; }
+.report-page .buku-kas-daily-table th:nth-child(2),
+.report-page .buku-kas-daily-table th:nth-child(3) { text-align: left; }
+.workspace .report-page .table-scroll .buku-kas-monthly-table { min-width: 620px; }
+.report-page .buku-kas-monthly-table td:nth-child(4) { text-align: right; }
 
 /* Category in transaction table */
 .report-page td .category-name { color: var(--ink); font-weight: 600; font-size: 12px; }
