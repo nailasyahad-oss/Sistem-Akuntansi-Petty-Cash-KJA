@@ -14,7 +14,7 @@ Aplikasi web untuk mengelola akun kas kecil, pengajuan pengisian dana, persetuju
 - **Database & Auth:** Supabase PostgreSQL dan Supabase Auth (email/password).
 - **Bukti transaksi:** Supabase Storage privat (`transaction-evidence`) dengan validasi frontend, policy/trigger backend.
 - **Akses data:** Supabase JavaScript client v2 dari browser (`@supabase/supabase-js@2` via CDN).
-- **Ekspor (lazy-load via CDN):** SheetJS `xlsx@0.18.5` (Excel) dan `jspdf@2.5.1` + `jspdf-autotable@3.5.3` (PDF). Pustaka dimuat saat aksi ekspor dan memerlukan koneksi internet.
+- **Ekspor (lazy-load via CDN):** ExcelJS `4.4.0` (Excel) dan jsPDF `2.5.1` + jsPDF-AutoTable `3.8.4` (PDF). Pustaka memiliki fallback CDN dan memerlukan koneksi internet.
 - **Hosting demo:** GitHub Pages dari branch `main` (root).
 - **Server lokal (opsional):** `backend/app.js` — server statis sederhana berbasis `node:http` (port 4173). Aplikasi juga dapat dibuka langsung dari `frontend/index.html`.
 
@@ -147,7 +147,7 @@ Transaksi lama tetap valid dengan metadata bukti `NULL` dan ditampilkan sebagai 
 - **Ringkasan:** ringkasan bulanan (kas masuk/keluar periode, saldo seluruh akun, rincian aktivitas).
 - **Buku kas:** memuat data dari server; tampilan harian/bulanan, filter rentang tanggal/akun/pembuat/kategori, saldo berjalan.
 - **Rekap:** rekap per kategori dan per akun.
-- **Ekspor:** ekspor ke Excel (`.xlsx`) atau PDF berdasarkan data/filter yang dimuat. Ekspor memerlukan koneksi internet (CDN).
+- **Ekspor:** mengambil data langsung dari Supabase berdasarkan tanggal dan akun, tanpa perlu memuat tab Buku kas/Rekap. Rentang tanggal mengikuti kalender Asia/Jakarta; transaksi dibatalkan tidak disertakan kecuali opsinya diaktifkan. Ekspor memerlukan koneksi internet untuk memuat pustaka CDN.
 
 ## Cara Menjalankan
 

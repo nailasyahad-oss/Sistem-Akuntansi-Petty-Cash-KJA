@@ -26,7 +26,14 @@ const state = {
   reportTab: 'summary',
   bukuKasMode: 'daily',
   reportData: null,
-  reportFilters: { startDate: '', endDate: '', accountId: '', creatorId: '', categoryId: '' }
+  reportFilters: { startDate: '', endDate: '', accountId: '', creatorId: '', categoryId: '' },
+  exportIncludeVoided: false,
+  exportProcessing: false,
+  exportProcessingType: '',
+  exportPreviewCount: null,
+  exportPreviewLoading: false,
+  exportPreviewError: '',
+  exportPreviewRequest: 0
 };
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -426,16 +433,17 @@ function bukuKasHeader() {
 
 function reportExportMarkup() {
   return `<div class="panel"><h3>Ekspor data laporan</h3><div class="report-filters">
-    <div><label for="export-start-date">Dari</label><input id="export-start-date" type="date" value="${state.reportFilters.startDate}"></div>
-    <div><label for="export-end-date">Sampai</label><input id="export-end-date" type="date" value="${state.reportFilters.endDate}"></div>
-    <div><label for="export-account">Akun</label><select id="export-account"><option value="">Semua</option>${state.accounts.filter((a) => a.is_active).map((a) => `<option value="${a.id}" ${a.id === state.reportFilters.accountId ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}</select></div>
+    <div><label for="export-start-date">Dari</label><input id="export-start-date" type="date" value="${state.reportFilters.startDate}" ${state.exportProcessing ? 'disabled' : ''}></div>
+    <div><label for="export-end-date">Sampai</label><input id="export-end-date" type="date" value="${state.reportFilters.endDate}" ${state.exportProcessing ? 'disabled' : ''}></div>
+    <div><label for="export-account">Akun</label><select id="export-account" ${state.exportProcessing ? 'disabled' : ''}><option value="">Semua akun</option>${state.accounts.map((a) => `<option value="${a.id}" ${a.id === state.reportFilters.accountId ? 'selected' : ''}>${escapeHtml(a.name)}${a.is_active ? '' : ' (Nonaktif)'}</option>`).join('')}</select></div>
   </div>
-  <p class="cell-sub">Data akan diekspor sesuai filter di atas. Pastikan sudah memuat data buku kas/rekap terbaru.</p>
+  <label class="void-filter"><input id="export-include-voided" type="checkbox" ${state.exportIncludeVoided ? 'checked' : ''} ${state.exportProcessing ? 'disabled' : ''}> Sertakan transaksi dibatalkan</label>
+  <p class="cell-sub" aria-live="polite">${state.exportPreviewLoading ? 'Menghitung data...' : state.exportPreviewError ? escapeHtml(state.exportPreviewError) : state.exportPreviewCount === null ? 'Pilih filter untuk melihat jumlah data.' : `${state.exportPreviewCount} transaksi akan diekspor`}</p>
   <div class="export-bar">
-    <button class="button button-primary" data-action="export-excel">＼ Excel (.xlsx)</button>
-    <button class="button button-ghost" data-action="export-pdf">＼ PDF</button>
+    <button class="button button-primary" data-action="export-excel" ${state.exportProcessing ? 'disabled' : ''}>${state.exportProcessing && state.exportProcessingType === 'excel' ? 'Memproses...' : '＼ Excel (.xlsx)'}</button>
+    <button class="button button-ghost" data-action="export-pdf" ${state.exportProcessing ? 'disabled' : ''}>${state.exportProcessing && state.exportProcessingType === 'pdf' ? 'Memproses...' : '＼ PDF'}</button>
   </div>
-  <p class="cell-sub">Ekspor dilakukan sepenuhnya di browser. Jika Offline, pustaka ekspor tidak dapat dimuat.</p>
+  <p class="cell-sub">Data diambil langsung sesuai filter. Ekspor memerlukan koneksi internet untuk memuat pustaka dokumen.</p>
   </div>`;
 }
 
@@ -471,190 +479,441 @@ async function loadExportLib(url) {
   });
 }
 
-function getExportEntries() {
-  if (!state.reportData || !state.reportData.loaded) return [];
-  const tx = state.reportData.transactions || [];
-  const inflows = state.reportData.inflows || [];
-  return [
-    ...inflows.map((r) => ({
-      date: r.reviewed_at ? r.reviewed_at.slice(0, 10) : r.created_at.slice(0, 10),
+function exportDateKey(value) {
+  if (!value) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date(value));
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+function exportDateTimeBoundary(date, exclusiveNextDay = false) {
+  const [year, month, day] = date.split('-').map(Number);
+  const boundary = new Date(Date.UTC(year, month - 1, day + (exclusiveNextDay ? 1 : 0)));
+  const nextDate = `${boundary.getUTCFullYear()}-${String(boundary.getUTCMonth() + 1).padStart(2, '0')}-${String(boundary.getUTCDate()).padStart(2, '0')}`;
+  return `${nextDate}T00:00:00+07:00`;
+}
+
+function validateExportDateRange(filters = state.reportFilters) {
+  const { startDate, endDate } = filters;
+  if (startDate && endDate && startDate > endDate) {
+    notify('Tanggal awal tidak boleh melebihi tanggal akhir', 'error');
+    return false;
+  }
+  return true;
+}
+
+function buildExportTransactionQuery(countOnly = false, includeVoided = state.exportIncludeVoided, filters = state.reportFilters) {
+  const f = filters;
+  let query = supabaseClient
+    .from('petty_cash_transactions')
+    .select(
+      countOnly ? 'id' : 'id, nomor_transaksi, nomor_bukti, transaction_date, description, amount, status, void_reason, account_id, category_id, coa_id',
+      countOnly ? { count: 'exact', head: true } : undefined
+    );
+  if (!includeVoided) query = query.neq('status', 'void');
+  if (f.startDate) query = query.gte('transaction_date', f.startDate);
+  if (f.endDate) query = query.lte('transaction_date', f.endDate);
+  if (f.accountId) query = query.eq('account_id', f.accountId);
+  return query;
+}
+
+function buildExportInflowQuery(countOnly = false, filters = state.reportFilters) {
+  const f = filters;
+  let query = supabaseClient
+    .from('petty_cash_requests')
+    .select(
+      countOnly ? 'id' : 'id, requester_id, account_id, purpose, requested_amount, status, reviewed_at',
+      countOnly ? { count: 'exact', head: true } : undefined
+    )
+    .eq('status', 'approved')
+    .not('reviewed_at', 'is', null);
+  if (f.startDate) query = query.gte('reviewed_at', exportDateTimeBoundary(f.startDate));
+  if (f.endDate) query = query.lt('reviewed_at', exportDateTimeBoundary(f.endDate, true));
+  if (f.accountId) query = query.eq('account_id', f.accountId);
+  return query;
+}
+
+async function loadExportPreview() {
+  if (!validateExportDateRange()) return;
+  const requestId = ++state.exportPreviewRequest;
+  state.exportPreviewLoading = true;
+  state.exportPreviewCount = null;
+  state.exportPreviewError = '';
+  renderView();
+  try {
+    const [transactions, inflows] = await Promise.all([
+      buildExportTransactionQuery(true),
+      buildExportInflowQuery(true)
+    ]);
+    if (transactions.error) throw transactions.error;
+    if (inflows.error) throw inflows.error;
+    if (requestId !== state.exportPreviewRequest) return;
+    state.exportPreviewCount = Number(transactions.count || 0) + Number(inflows.count || 0);
+  } catch (error) {
+    if (requestId !== state.exportPreviewRequest) return;
+    console.error('Pratinjau ekspor gagal dimuat:', error);
+    state.exportPreviewError = 'Jumlah data tidak dapat dimuat. Coba ubah filter atau muat ulang.';
+  } finally {
+    if (requestId === state.exportPreviewRequest) {
+      state.exportPreviewLoading = false;
+      renderView();
+    }
+  }
+}
+
+function exportCoaLabel(coaId, fallbackCode, fallbackName) {
+  const coa = (state.chartOfAccounts || []).find((item) => item.id === coaId);
+  return coa ? `${coa.code} ${coa.name}` : [fallbackCode, fallbackName].filter(Boolean).join(' ');
+}
+
+function buildExportEntries(transactions, inflows) {
+  const cashCoa = (state.chartOfAccounts || []).find((item) => item.code === '1-1001');
+  const bankCoa = (state.chartOfAccounts || []).find((item) => item.code === '1-1002');
+  const entries = [
+    ...(inflows || []).map((request) => ({
+      date: exportDateKey(request.reviewed_at),
       type: 'IN',
-      description: `Pengisian kas: ${r.purpose}`,
+      transactionNumber: '-',
+      evidenceNumber: '-',
+      description: `Pengisian kas: ${request.purpose}`,
       categoryName: '-',
-      amount: Number(r.requested_amount),
-      accountName: accountName(r.account_id),
-      creatorName: userName(r.requester_id),
-      status: 'approved'
+      accountName: accountName(request.account_id),
+      debitCoa: exportCoaLabel(cashCoa?.id, '1-1001', 'Kas Kecil'),
+      creditCoa: exportCoaLabel(bankCoa?.id, '1-1002', 'Kas Bank'),
+      amount: Number(request.requested_amount),
+      status: 'approved',
+      voidReason: ''
     })),
-    ...tx.map((t) => ({
-      date: t.transaction_date,
-      type: 'OUT',
-      description: t.description,
-      categoryName: t.category_name || 'Tanpa kategori',
-      amount: Number(t.amount),
-      accountName: t.account_name || accountName(t.account_id),
-      creatorName: t.creator_name || userName(t.created_by),
-      status: t.status
-    }))
-  ].sort((a, b) => a.date.localeCompare(b.date));
+    ...(transactions || []).map((transaction) => {
+      const category = (state.categories || []).find((item) => item.id === transaction.category_id);
+      const expenseCoaId = transaction.coa_id || category?.coa_id;
+      return {
+        date: transaction.transaction_date,
+        type: 'OUT',
+        transactionNumber: transaction.nomor_transaksi || '-',
+        evidenceNumber: transaction.nomor_bukti || '-',
+        description: transaction.description,
+        categoryName: category?.name || 'Tanpa kategori',
+        accountName: accountName(transaction.account_id),
+        debitCoa: exportCoaLabel(expenseCoaId, '', 'Beban Operasional'),
+        creditCoa: exportCoaLabel(cashCoa?.id, '1-1001', 'Kas Kecil'),
+        amount: Number(transaction.amount),
+        status: transaction.status,
+        voidReason: transaction.void_reason || 'Alasan tidak tercatat'
+      };
+    })
+  ];
+  return entries.sort((a, b) => a.date.localeCompare(b.date) || a.transactionNumber.localeCompare(b.transactionNumber));
 }
 
-function getExportRows(entries) {
-  return entries.map((e) => [
-    dateShortID(e.date),
-    e.type === 'OUT' ? escapeHtml(e.transactionNumber || '-') : '-',
-    escapeHtml(e.description),
-    escapeHtml(e.categoryName),
-    e.type === 'IN' ? 'Kas masuk' : (e.status === 'void' ? 'VOID' : 'Kas keluar'),
-    e.status === 'void' ? '' : money(e.amount),
-    e.type === 'IN' ? money(e.amount) : '',
-    escapeHtml(e.accountName),
-    escapeHtml(e.creatorName)
+function exportReportSummary(entries, filters) {
+  const inflows = entries.filter((entry) => entry.type === 'IN').reduce((sum, entry) => sum + entry.amount, 0);
+  const outflows = entries
+    .filter((entry) => entry.type === 'OUT' && entry.status !== 'void')
+    .reduce((sum, entry) => sum + entry.amount, 0);
+  const endDate = filters.endDate || exportDateKey(new Date().toISOString());
+  const selectedAccounts = filters.accountId
+    ? state.accounts.filter((account) => account.id === filters.accountId)
+    : state.accounts;
+  const balance = selectedAccounts.reduce((sum, account) => {
+    const incoming = state.requests
+      .filter((request) => request.account_id === account.id
+        && request.status === 'approved'
+        && request.reviewed_at
+        && exportDateKey(request.reviewed_at) <= endDate)
+      .reduce((total, request) => total + Number(request.requested_amount), 0);
+    const outgoing = state.transactions
+      .filter((transaction) => transaction.account_id === account.id
+        && transaction.transaction_type === 'OUT'
+        && transaction.status !== 'void'
+        && transaction.transaction_date <= endDate)
+      .reduce((total, transaction) => total + Number(transaction.amount), 0);
+    return sum + Number(account.initial_balance || 0) + incoming - outgoing;
+  }, 0);
+  return { inflows, outflows, balance };
+}
+
+function getExportFileDateRange(entries, filters) {
+  const dates = entries.map((entry) => entry.date).filter(Boolean).sort();
+  const formatDate = (date) => date.replace(/-/g, '');
+  const start = filters.startDate || dates[0];
+  const end = filters.endDate || dates[dates.length - 1];
+  return `${formatDate(start)}-${formatDate(end)}`;
+}
+
+function getExportMetadata(entries, filters) {
+  const start = filters.startDate || entries[0].date;
+  const end = filters.endDate || entries[entries.length - 1].date;
+  return {
+    period: start && end ? `${dateLabel(start)} s/d ${dateLabel(end)}` : 'Semua periode',
+    account: filters.accountId ? accountName(filters.accountId) : 'Semua akun',
+    printedAt: new Intl.DateTimeFormat('id-ID', {
+      dateStyle: 'long',
+      timeStyle: 'short',
+      timeZone: 'Asia/Jakarta'
+    }).format(new Date()),
+    exporter: state.profile?.full_name || 'Pengguna',
+    fileDateRange: getExportFileDateRange(entries, filters)
+  };
+}
+
+async function loadExportData(filters, includeVoided) {
+  if (!validateExportDateRange(filters)) return null;
+  const [transactions, inflows] = await Promise.all([
+    fetchAllExportRows(() => buildExportTransactionQuery(false, includeVoided, filters), 'transaction_date'),
+    fetchAllExportRows(() => buildExportInflowQuery(false, filters), 'reviewed_at')
   ]);
+  const entries = buildExportEntries(transactions, inflows);
+  if (!entries.length) {
+    notify('Tidak ada transaksi pada periode ini', 'info');
+    return null;
+  }
+  return { entries, totals: exportReportSummary(entries, filters), metadata: getExportMetadata(entries, filters) };
 }
 
-function getRekapKategoriData() {
-  if (!state.reportData || !state.reportData.loaded) return [];
-  const tx = state.reportData.transactions || [];
-  const catMap = {};
-  tx.forEach((t) => {
-    if (t.status === 'void') return;
-    const key = t.category_id || '__none__';
-    if (!catMap[key]) catMap[key] = { name: t.category_name || 'Tanpa kategori', total: 0, count: 0 };
-    catMap[key].total += Number(t.amount);
-    catMap[key].count += 1;
-  });
-  return Object.values(catMap).sort((a, b) => b.total - a.total);
+async function fetchAllExportRows(buildQuery, orderColumn) {
+  const pageSize = 1000;
+  const rows = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await buildQuery()
+      .order(orderColumn, { ascending: true })
+      .order('id', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < pageSize) return rows;
+  }
 }
 
-function getRekapAkunData() {
-  if (!state.reportData || !state.reportData.loaded) return [];
-  const tx = state.reportData.transactions || [];
-  const inflows = state.reportData.inflows || [];
-  const akunMap = {};
-  state.accounts.filter((a) => a.is_active).forEach((a) => {
-    akunMap[a.id] = { name: a.name, inflow: 0, outflow: 0, count: 0 };
+function getExportHeaders(includeReason = state.exportIncludeVoided) {
+  const headers = [
+    'No', 'Nomor Transaksi', 'Tanggal', 'Uraian', 'Kategori', 'Akun Kas',
+    'Debit (CoA)', 'Kredit (CoA)', 'Jenis', 'Nominal', 'Nomor Bukti', 'Status'
+  ];
+  if (includeReason) headers.push('Alasan pembatalan');
+  return headers;
+}
+
+function getExportRow(entry, index, includeReason = state.exportIncludeVoided) {
+  const row = [
+    index + 1,
+    entry.transactionNumber,
+    dateLabel(entry.date),
+    entry.description,
+    entry.categoryName,
+    entry.accountName,
+    entry.debitCoa,
+    entry.creditCoa,
+    entry.type === 'IN' ? 'Kas masuk' : 'Kas keluar',
+    entry.amount,
+    entry.evidenceNumber,
+    entry.status === 'void' ? 'Dibatalkan' : entry.status === 'approved' ? 'Disetujui' : 'Aktif'
+  ];
+  if (includeReason) row.push(entry.status === 'void' ? entry.voidReason : '');
+  return row;
+}
+
+async function loadExportLibrary(urls, isLoaded, name) {
+  if (isLoaded()) return;
+  let lastError;
+  for (const url of urls) {
+    try {
+      await loadExportLib(url);
+      if (isLoaded()) return;
+      lastError = new Error(`${name} tidak tersedia setelah file pustaka dimuat.`);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`${name} gagal dimuat: ${lastError?.message || 'pustaka tidak tersedia.'}`);
+}
+
+function setExportButtonState(button, busy, type = '') {
+  if (!button) return;
+  state.exportProcessing = busy;
+  state.exportProcessingType = busy ? type : '';
+  ['#export-start-date', '#export-end-date', '#export-account', '#export-include-voided'].forEach((selector) => {
+    const filter = $(selector);
+    if (filter) filter.disabled = busy;
   });
-  tx.forEach((t) => {
-    if (t.status === 'void') return;
-    const key = t.account_id;
-    if (!akunMap[key]) akunMap[key] = { name: accountName(key), inflow: 0, outflow: 0, count: 0 };
-    akunMap[key].outflow += Number(t.amount);
-    akunMap[key].count += 1;
-  });
-  inflows.forEach((r) => {
-    const key = r.account_id;
-    if (!akunMap[key]) akunMap[key] = { name: accountName(key), inflow: 0, outflow: 0, count: 0 };
-    akunMap[key].inflow += Number(r.requested_amount);
-  });
-  return Object.values(akunMap).sort((a, b) => a.name.localeCompare(b.name));
+  if (busy) {
+    button.dataset.originalText = button.textContent;
+    button.textContent = 'Memproses...';
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.originalText || button.textContent;
+    button.disabled = false;
+    delete button.dataset.originalText;
+  }
+}
+
+function downloadExportFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function exportExcel() {
+  const button = $('[data-action="export-excel"]');
+  if (button?.disabled) return;
+  const filters = { ...state.reportFilters };
+  const includeVoided = state.exportIncludeVoided;
+  setExportButtonState(button, true, 'excel');
   try {
-    const f = state.reportFilters;
-    if (!state.reportData || !state.reportData.loaded || !state.reportData.transactions) {
-      notify('Silakan muat data terlebih dahalu.', 'warning');
-      return;
-    }
-    if (typeof window.XLSX === 'undefined') {
-      notify('Memuat pustaka Excel...', 'warning');
-      await loadExportLib('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
-    }
-    if (typeof window.Sheets === 'undefined' || !window.Sheets.utils || !window.XLSX.writeFile) {
-      notify('Pustaka Excel tidak tersedia. Cek koneksi internet Anda.', 'error');
-      return;
-    }
-    const wb = XLSX.utils.book_new();
-    const headers = ['Tanggal', 'Nomor KK', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun', 'Pembuat'];
-    const entries = getExportEntries();
-    if (!entries.length) {
-      notify('Tidak ada data untuk diekspor pada rentang yang dipilih.', 'info');
-      return;
-    }
-    const ws = XLSX.utils.aoa_to_sheet([]);
-    XLSX.utils.sheet_add_aoa([[{ t: 's', v: `Buku Kas ${f.startDate || '-'} s/d ${f.endDate || '-'} | ${reportPeriodLabel()}` }]], ws, { origin: 'A1' });
-    XLSX.utils.sheet_add_aoa([headers], ws, { origin: 'A2' });
-    XLSX.utils.sheet_add_aoa(getExportRows(entries), ws, { origin: 'A3' });
-    XLSX.utils.book_append_sheet(wb, ws, 'Buku Kas');
-    const catData = getRekapKategoriData();
-    if (catData.length) {
-      const catHeaders = ['Kategori', 'Total', 'Jumlah transaksi', 'Rata-rata'];
-      const catRows = [catHeaders, ...catData.map((c) => [escapeHtml(c.name), money(c.total), c.count, money(c.total / c.count)])];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(catRows), 'Rekap Kategori');
-    }
-    const akunData = getRekapAkunData();
-    if (akunData.length) {
-      const accHeaders = ['Akun', 'Total masuk', 'Total keluar', 'Saldo bersih', 'Jumlah transaksi'];
-      const accRows = [accHeaders, ...akunData.map((a) => [escapeHtml(a.name), money(a.inflow), money(a.outflow), money(a.inflow - a.outflow), a.count])];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(accRows), 'Rekap Akun');
-    }
-    const filename = `buku-kas_${fileNameSafe(f.startDate || 'semua')}-${fileNameSafe(f.endDate || 'semua')}.xlsx`;
-    XLSX.writeFile(wb, filename);
-    notify(`Diekspor ke ${filename}`);
+    const report = await loadExportData(filters, includeVoided);
+    if (!report) return;
+    await loadExportLibrary([
+      'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',
+      'https://unpkg.com/exceljs@4.4.0/dist/exceljs.min.js'
+    ], () => typeof window.ExcelJS !== 'undefined', 'Library Excel');
+    const workbook = new window.ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Laporan Kas Kecil', { views: [{ state: 'frozen', ySplit: 8 }] });
+    const headers = getExportHeaders(includeVoided);
+    const dataStartRow = 9;
+    sheet.mergeCells(1, 1, 1, headers.length);
+    sheet.getCell('A1').value = 'KJA Petty Cash';
+    sheet.getCell('A1').font = { bold: true, size: 15, color: { argb: 'FF6B1826' } };
+    sheet.mergeCells(2, 1, 2, headers.length);
+    sheet.getCell('A2').value = 'LAPORAN KAS KECIL';
+    sheet.getCell('A2').font = { bold: true, size: 13 };
+    sheet.getCell('A3').value = 'Periode';
+    sheet.getCell('B3').value = report.metadata.period;
+    sheet.getCell('A4').value = 'Akun kas';
+    sheet.getCell('B4').value = report.metadata.account;
+    sheet.getCell('A5').value = 'Tanggal cetak';
+    sheet.getCell('B5').value = report.metadata.printedAt;
+    sheet.getCell('A6').value = 'Diekspor oleh';
+    sheet.getCell('B6').value = report.metadata.exporter;
+    const header = sheet.getRow(8);
+    header.values = headers;
+    header.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    header.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF6B1826' } };
+    header.alignment = { vertical: 'middle', wrapText: true };
+    report.entries.forEach((entry, index) => {
+      const row = sheet.getRow(dataStartRow + index);
+      row.values = getExportRow(entry, index, includeVoided);
+      row.getCell(10).numFmt = '"Rp" #,##0';
+    });
+    const totalsRowNumber = dataStartRow + report.entries.length;
+    const totals = [
+      ['Total kas masuk', report.totals.inflows],
+      ['Total kas keluar', report.totals.outflows],
+      ['Saldo akhir', report.totals.balance]
+    ];
+    totals.forEach(([label, amount], index) => {
+      const row = sheet.getRow(totalsRowNumber + index);
+      row.getCell(1).value = label;
+      row.getCell(10).value = amount;
+      row.getCell(10).numFmt = '"Rp" #,##0';
+      row.font = { bold: true };
+      row.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF4EDEF' } };
+    });
+    sheet.columns = headers.map((headerText, index) => {
+      const values = [headerText, ...report.entries.map((entry, rowIndex) => String(getExportRow(entry, rowIndex, includeVoided)[index] ?? ''))];
+      return { width: Math.min(42, Math.max(12, ...values.map((value) => value.length + 2))) };
+    });
+    const buffer = await workbook.xlsx.writeBuffer();
+    const filename = `Laporan-KasKecil_${report.metadata.fileDateRange}.xlsx`;
+    downloadExportFile(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
+    notify('Laporan berhasil diekspor');
   } catch (error) {
-    notify(`Ekspor Excel gagal: ${errorMessage(error)}`, 'error');
+    console.error('Ekspor Excel gagal:', error);
+    const message = String(error?.message || '').includes('Library Excel')
+      ? 'Library ekspor gagal dimuat. Periksa koneksi internet lalu muat ulang halaman.'
+      : `Ekspor Excel gagal: ${errorMessage(error)}`;
+    notify(message, 'error');
+  } finally {
+    setExportButtonState(button, false, 'excel');
   }
 }
 
 async function exportPDF() {
+  const button = $('[data-action="export-pdf"]');
+  if (button?.disabled) return;
+  const filters = { ...state.reportFilters };
+  const includeVoided = state.exportIncludeVoided;
+  setExportButtonState(button, true, 'pdf');
   try {
-    const f = state.reportFilters;
-    if (!state.reportData || !state.reportData.loaded || !state.reportData.transactions) {
-      notify('Silakan muat data terlebih dahalu.', 'warning');
-      return;
-    }
-    if (typeof window.jspdf === 'undefined' || typeof window.jspdf.autoTable === 'undefined') {
-      notify('Memuat pustaka PDF...', 'warning');
-      await loadExportLib('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js');
-      await loadExportLib('https://cdn.jsdelivr.net/npm/jspdf-autotable@3.5.3/dist/jspdfplugin.autotable.min.js');
-    }
+    const report = await loadExportData(filters, includeVoided);
+    if (!report) return;
+    await loadExportLibrary([
+      'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js',
+      'https://unpkg.com/jspdf@2.5.1/dist/jspdf.umd.min.js'
+    ], () => typeof window.jspdf?.jsPDF === 'function', 'Library PDF');
+    await loadExportLibrary([
+      'https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js',
+      'https://unpkg.com/jspdf-autotable@3.8.4/dist/jspdf.plugin.autotable.min.js'
+    ], () => typeof window.jspdf?.jsPDF?.API?.autoTable === 'function', 'Plugin tabel PDF');
     const { jsPDF } = window.jspdf;
-    const doc = new jsPDF();
-    const title = `Laporan Buku Kas${f.startDate ? ' ' + f.startDate : ''} - ${f.endDate || 'semua'}`;
-    doc.setFontSize(14);
-    doc.text(title, 20, 20);
-    doc.setFontSize(8);
-    doc.text(`Dicetak: ${dateLabel(new Date().toISOString())} | ${f.accountId ? 'Akun: ' + accountName(f.accountId) : 'Semua akun'} | ${f.categoryId ? 'Kategori: ' + categoryName(f.categoryId) : 'Semua kategori'} | ${f.creatorId ? 'Pembuat: ' + userName(f.creatorId) : 'Semua pembuat'}`, 20, 28);
-    const entries = getExportEntries();
-    if (!entries.length) {
-      notify('Tidak ada data untuk diekspor pada rentang yang dipilih.', 'info');
-      return;
-    }
-    doc.autoTable({
-      startY: 32,
-      head: [['Tanggal', 'Nomor KK', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun', 'Pembuat']],
-      body: getExportRows(entries),
-      styles: { fontSize: 6 },
-      headStyles: { fontSize: 6 }
+    const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+    const headers = getExportHeaders(includeVoided);
+    const head = [headers];
+    const pdfMoney = (value) => {
+      const amount = Math.round(Math.abs(Number(value || 0))).toLocaleString('id-ID');
+      return `${Number(value) < 0 ? '-' : ''}Rp ${amount}`;
+    };
+    const body = report.entries.map((entry, index) => {
+      const row = getExportRow(entry, index, includeVoided);
+      row[9] = pdfMoney(entry.amount);
+      return row;
     });
-    const catData = getRekapKategoriData();
-    if (catData.length) {
-      doc.addPage();
-      doc.setFontSize(14);
-      doc.text('Rekap per Kategori', 20, 20);
-      doc.autoTable({
-        startY: 25,
-        head: [['Kategori', 'Total', 'Jumlah', 'Rata-rata']],
-        body: catData.map((c) => [escapeHtml(c.name), money(c.total), c.count, money(c.total / c.count)])
-      });
+    const totalsRows = [
+      ['Total kas masuk', '', '', '', '', '', '', '', '', pdfMoney(report.totals.inflows), '', ''],
+      ['Total kas keluar', '', '', '', '', '', '', '', '', pdfMoney(report.totals.outflows), '', ''],
+      ['Saldo akhir', '', '', '', '', '', '', '', '', pdfMoney(report.totals.balance), '', '']
+    ];
+    const reportHeader = (page) => {
+      doc.setFontSize(11);
+      doc.setTextColor(107, 24, 38);
+      doc.text('KJA Petty Cash - Laporan Kas Kecil', 10, 9);
+      doc.setFontSize(7);
+      doc.setTextColor(70, 70, 70);
+      doc.text(`Periode: ${report.metadata.period} | Akun: ${report.metadata.account}`, 10, 14);
+      doc.text(`Tanggal cetak: ${report.metadata.printedAt} | Diekspor oleh: ${report.metadata.exporter}`, 10, 18);
+      doc.setTextColor(0, 0, 0);
+      doc.setFontSize(7);
+      doc.text(`Halaman ${page} dari ${doc.getNumberOfPages()}`, doc.internal.pageSize.getWidth() - 10, doc.internal.pageSize.getHeight() - 5, { align: 'right' });
+    };
+    doc.autoTable({
+      startY: 23,
+      head,
+      body: [...body, ...totalsRows],
+      showHead: 'everyPage',
+      styles: { fontSize: 5, cellPadding: 1.2, overflow: 'linebreak' },
+      headStyles: { fillColor: [107, 24, 38], fontSize: 5 },
+      margin: { top: 23, bottom: 13, left: 8, right: 8 },
+      didDrawPage: (data) => reportHeader(data.pageNumber),
+      didParseCell: (data) => {
+        if (data.row.index >= body.length) data.cell.styles.fontStyle = 'bold';
+      }
+    });
+    for (let page = 1; page <= doc.getNumberOfPages(); page += 1) {
+      doc.setPage(page);
+      reportHeader(page);
     }
-    const akunData = getRekapAkunData();
-    if (akunData.length) {
-      doc.addPage();
-      doc.setFontSize(14);
-      doc.text('Rekap per Akun', 20, 20);
-      doc.autoTable({
-        startY: 25,
-        head: [['Akun', 'Masuk', 'Keluar', 'Saldo bersih', 'Jumlah']],
-        body: akunData.map((a) => [escapeHtml(a.name), money(a.inflow), money(a.outflow), money(a.inflow - a.outflow), a.count])
-      });
-    }
-    const filename = `buku-kas_${fileNameSafe(f.startDate || 'semua')}-${fileNameSafe(f.endDate || 'semua')}.pdf`;
-    doc.save(filename);
-    notify(`Diekspor ke ${filename}`);
+    const filename = `Laporan-KasKecil_${report.metadata.fileDateRange}.pdf`;
+    downloadExportFile(doc.output('blob'), filename);
+    notify('Laporan berhasil diekspor');
   } catch (error) {
-    notify(`Ekspor PDF gagal: ${errorMessage(error)}`, 'error');
+    console.error('Ekspor PDF gagal:', error);
+    const message = String(error?.message || '').includes('Library')
+      || String(error?.message || '').includes('Plugin')
+      ? 'Library ekspor gagal dimuat. Periksa koneksi internet lalu muat ulang halaman.'
+      : `Ekspor PDF gagal: ${errorMessage(error)}`;
+    notify(message, 'error');
+  }
+  finally {
+    setExportButtonState(button, false, 'pdf');
   }
 }
 
@@ -688,6 +947,10 @@ function setView(view) {
   if (view === 'reports') {
     state.reportTab = 'summary';
     state.reportData = null;
+    state.exportPreviewRequest += 1;
+    state.exportPreviewCount = null;
+    state.exportPreviewLoading = false;
+    state.exportPreviewError = '';
     state.reportFilters = { startDate: '', endDate: '', accountId: '', creatorId: '', categoryId: '' };
   }
   renderNavigation();
@@ -1510,6 +1773,7 @@ $('#content').addEventListener('click', async (event) => {
     } else {
       renderView();
     }
+    if (state.reportTab === 'export') await loadExportPreview();
     return;
   }
   const modeBtn = event.target.closest('[data-bukukas-mode]');
@@ -1639,15 +1903,19 @@ document.addEventListener('change', async (event) => {
     state.closingMonth = event.target.value;
     renderView();
   }
+  const isExportIncludeVoided = event.target.matches('#export-include-voided');
   const isReportFilter = event.target.matches('#report-start-date, #report-end-date, #report-account, #report-creator, #report-category, #export-start-date, #export-end-date, #export-account');
-  if (isReportFilter) {
-    state.reportFilters.startDate = $('#report-start-date')?.value || $('#export-start-date')?.value || '';
-    state.reportFilters.endDate = $('#report-end-date')?.value || $('#export-end-date')?.value || '';
-    state.reportFilters.accountId = $('#report-account')?.value || $('#export-account')?.value || '';
-    state.reportFilters.creatorId = $('#report-creator')?.value || '';
-    state.reportFilters.categoryId = $('#report-category')?.value || '';
-    if (state.reportFilters.startDate && state.reportFilters.endDate && state.reportFilters.startDate > state.reportFilters.endDate) {
-      notify('Tanggal awal tidak boleh melewati tanggal akhir.', 'info');
+  if (isExportIncludeVoided || isReportFilter) {
+    if (isExportIncludeVoided) {
+      state.exportIncludeVoided = event.target.checked;
+    } else {
+      state.reportFilters.startDate = ($('#report-start-date') || $('#export-start-date'))?.value || '';
+      state.reportFilters.endDate = ($('#report-end-date') || $('#export-end-date'))?.value || '';
+      state.reportFilters.accountId = ($('#report-account') || $('#export-account'))?.value || '';
+      state.reportFilters.creatorId = $('#report-creator')?.value || '';
+      state.reportFilters.categoryId = $('#report-category')?.value || '';
+    }
+    if (!validateExportDateRange()) {
       return;
     }
     state.reportData = null;
@@ -1655,6 +1923,8 @@ document.addEventListener('change', async (event) => {
     reportFilterDebounceTimer = setTimeout(async () => {
       if (state.view === 'reports' && (state.reportTab === 'buku-kas' || state.reportTab === 'rekap')) {
         await loadReportData();
+      } else if (state.view === 'reports' && state.reportTab === 'export') {
+        await loadExportPreview();
       } else if (state.view === 'reports') {
         renderView();
       }
