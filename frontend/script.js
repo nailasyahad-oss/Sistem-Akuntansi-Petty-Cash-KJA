@@ -47,6 +47,8 @@ const userName = (id) => state.users.find((user) => user.id === id)?.full_name |
 const accountName = (id) => state.accounts.find((account) => account.id === id)?.name || 'Akun dihapus';
 const categoryName = (id) => state.categories.find((category) => category.id === id)?.name || 'Tanpa kategori';
 const roleLabel = () => isAdmin() ? 'ADMIN' : 'MANAGER';
+const transactionNumberLabel = (transaction) => transaction?.nomor_transaksi || '-';
+const evidenceNumberLabel = (transaction) => transaction?.nomor_bukti || '-';
 const dateTimeLabel = (value) => value
   ? new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
   : '-';
@@ -374,6 +376,8 @@ function bukuKasMarkup() {
     })),
     ...tx.map((t) => ({
       date: t.transaction_date,
+      transactionNumber: t.nomor_transaksi || '-',
+      evidenceNumber: t.nomor_bukti || '-',
       type: 'OUT',
       description: t.description,
       categoryName: t.category_name || 'Tanpa kategori',
@@ -498,6 +502,7 @@ function getExportEntries() {
 function getExportRows(entries) {
   return entries.map((e) => [
     dateShortID(e.date),
+    e.type === 'OUT' ? escapeHtml(e.transactionNumber || '-') : '-',
     escapeHtml(e.description),
     escapeHtml(e.categoryName),
     e.type === 'IN' ? 'Kas masuk' : (e.status === 'void' ? 'VOID' : 'Kas keluar'),
@@ -561,7 +566,7 @@ async function exportExcel() {
       return;
     }
     const wb = XLSX.utils.book_new();
-    const headers = ['Tanggal', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun', 'Pembuat'];
+    const headers = ['Tanggal', 'Nomor KK', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun', 'Pembuat'];
     const entries = getExportEntries();
     if (!entries.length) {
       notify('Tidak ada data untuk diekspor pada rentang yang dipilih.', 'info');
@@ -618,7 +623,7 @@ async function exportPDF() {
     }
     doc.autoTable({
       startY: 32,
-      head: [['Tanggal', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun']],
+      head: [['Tanggal', 'Nomor KK', 'Uraian', 'Kategori', 'Jenis', 'Keluar', 'Masuk', 'Akun', 'Pembuat']],
       body: getExportRows(entries),
       styles: { fontSize: 6 },
       headStyles: { fontSize: 6 }
@@ -841,7 +846,7 @@ function transactionRows(list, compact = false) {
     const rowAttributes = compact
       ? ''
       : ` tabindex="0" role="button" aria-label="Buka detail transaksi ${escapeHtml(item.description)}" data-detail-transaction-id="${item.id}"`;
-    return `<tr class="${rowClass}"${rowAttributes}><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}${voidReason}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td>${evidenceCell}</td><td><div class="row-actions">${actions}</div></td>`}</tr>`;
+    return `<tr class="${rowClass}"${rowAttributes}><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)} · ${escapeHtml(transactionNumberLabel(item))}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}${voidReason}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td>${evidenceCell}</td><td><div class="row-actions">${actions}</div></td>`}</tr>`;
   }).join('');
 }
 
@@ -853,7 +858,7 @@ async function openEvidencePreview(transaction) {
   $('#evidence-download').hidden = true;
   $('#evidence-new-tab').hidden = true;
   $('#evidence-dialog-title').textContent = transaction.description;
-  metadata.textContent = `${dateLabel(transaction.transaction_date)} · ${money(transaction.amount)}`;
+  metadata.textContent = `${transaction.nomor_bukti ? `NOMOR BUKTI: ${evidenceNumberLabel(transaction)} · ` : ''}${dateLabel(transaction.transaction_date)} · ${money(transaction.amount)}`;
   dialog.showModal();
 
   try {
@@ -985,7 +990,7 @@ async function openTransactionDetail(transactionId) {
     ? `<section class="detail-section detail-void-section"><h3>Informasi pembatalan</h3><dl class="detail-grid"><div><dt>Alasan pembatalan</dt><dd>${voidReason}</dd></div><div><dt>Dibatalkan oleh</dt><dd>${escapeHtml(voider?.full_name || 'Tidak diketahui')}${voiderRole ? ` · ${escapeHtml(voiderRole)}` : ''}</dd></div><div><dt>Waktu pembatalan</dt><dd>${escapeHtml(dateTimeLabel(transaction.voided_at))}</dd></div></dl></section>`
     : '';
   const evidence = transaction.evidence_path
-    ? `<button class="evidence-link" type="button" data-detail-evidence-id="${escapeHtml(transaction.id)}"><span aria-hidden="true">▧</span> Lihat bukti</button>`
+    ? `<div class="detail-evidence-actions"><button class="evidence-link" type="button" data-detail-evidence-id="${escapeHtml(transaction.id)}"><span aria-hidden="true">▧</span> Lihat bukti</button><span class="detail-evidence-number">NOMOR BUKTI: ${escapeHtml(evidenceNumberLabel(transaction))}</span></div>`
     : '<span class="detail-muted">Tidak ada bukti</span>';
   const reversalNote = journal.reversal
     ? '<p class="cell-sub">Jurnal pembalik tersedia pada bagian Jurnal lengkap.</p>'
@@ -998,7 +1003,7 @@ async function openTransactionDetail(transactionId) {
     <div><dt>Jenis</dt><dd><span class="badge ${transaction.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transaction.transaction_type === 'IN' ? 'Kas masuk' : 'Kas keluar'}</span></dd></div>
     <div><dt>Akun kas</dt><dd>${escapeHtml(accountName(transaction.account_id))}</dd></div>
     <div><dt>Kategori</dt><dd>${escapeHtml(categoryName(transaction.category_id))}</dd></div>
-    <div><dt>Nomor/ID transaksi</dt><dd class="detail-id">${escapeHtml(transaction.id)}</dd></div>
+    <div><dt>NOMOR TRANSAKSI</dt><dd class="detail-id detail-transaction-number"><span>${escapeHtml(transactionNumberLabel(transaction))}</span><button class="copy-number-button" type="button" data-copy-number="${escapeHtml(transactionNumberLabel(transaction))}" ${transaction.nomor_transaksi ? '' : 'disabled'}>Salin</button></dd></div>
     <div><dt>Dicatat oleh</dt><dd>${escapeHtml(creator?.full_name || 'Tidak diketahui')}${creatorRole ? ` · ${escapeHtml(creatorRole)}` : ''}</dd></div>
     <div><dt>Waktu pencatatan</dt><dd>${escapeHtml(dateTimeLabel(transaction.created_at))}</dd></div>
     <div><dt>Bukti transaksi</dt><dd>${evidence}</dd></div>
@@ -1010,6 +1015,19 @@ async function openTransactionDetail(transactionId) {
   evidenceButton?.addEventListener('click', (event) => {
     event.stopPropagation();
     openEvidencePreview(transaction);
+  });
+  const copyButton = body.querySelector('[data-copy-number]');
+  copyButton?.addEventListener('click', async (event) => {
+    event.stopPropagation();
+    const number = copyButton.dataset.copyNumber;
+    if (!number || number === '-') return;
+    try {
+      await navigator.clipboard.writeText(number);
+      copyButton.textContent = 'Tersalin';
+      window.setTimeout(() => { copyButton.textContent = 'Salin'; }, 1200);
+    } catch {
+      notify('Nomor transaksi tidak dapat disalin.', 'error');
+    }
   });
 }
 
@@ -1054,14 +1072,14 @@ function requestsMarkup() {
 
 function filteredTransactions() {
   return state.transactions.filter((item) => item.transaction_type === 'OUT').filter((item) => {
-    const text = `${item.description} ${accountName(item.account_id)} ${userName(item.created_by)}`.toLowerCase();
+    const text = `${item.description} ${accountName(item.account_id)} ${userName(item.created_by)} ${item.nomor_transaksi || ''} ${item.nomor_bukti || ''}`.toLowerCase();
     return text.includes(state.search.toLowerCase()) && (state.filter === 'all' || item.transaction_type === state.filter) && (state.showVoided || item.status !== 'void');
   });
 }
 
 function transactionsMarkup() {
   const addButton = isAdmin() ? '<button class="button button-primary" data-action="new" data-entity="transaction">＋ Catat transaksi</button>' : '';
-  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div><p class="transaction-click-hint">Klik baris untuk melihat detail</p>
+  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari uraian, akun, atau nomor..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div><p class="transaction-click-hint">Klik baris untuk melihat detail</p>
     <section class="panel"><div class="table-wrap"><table class="transactions-table"><thead><tr><th>Uraian</th><th>Jurnal</th><th>Akun kas</th><th>Jenis</th><th>Kategori</th><th>Nominal</th><th>Bukti</th><th>Tindakan</th></tr></thead><tbody>${transactionRows(filteredTransactions())}</tbody></table></div></section>`;
 }
 

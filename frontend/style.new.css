@@ -203,6 +203,10 @@ tr.voided td .row-actions .small-action { opacity: 0.7; }
 .detail-journal-line { display: grid; grid-template-columns: 48px minmax(0,1fr) auto; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid rgba(89,23,27,.06); font-size: 10px; }
 .detail-journal-line > span { color: var(--muted); }
 .detail-void-section { background: rgba(250,233,229,.5); }
+.detail-transaction-number { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.copy-number-button { flex: 0 0 auto; padding: 4px 8px; color: var(--maroon); background: #fff2e9; border: 1px solid rgba(123,41,47,.14); border-radius: 999px; font-size: 9px; }
+.detail-evidence-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.detail-evidence-number { color: var(--muted); font-size: 9px; font-weight: 700; }
 @media (max-width: 600px) {
   .detail-grid { grid-template-columns: 1fr; }
   .detail-journal-line { grid-template-columns: 48px minmax(0,1fr); }

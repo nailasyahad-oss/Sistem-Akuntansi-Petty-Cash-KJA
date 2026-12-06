@@ -58,6 +58,10 @@ Akun dibuat di Supabase Auth, lalu profil ditambahkan ke tabel `public.users` de
 | `petty_cash_requests` | Pengajuan pengisian dana; status `pending`/`approved`/`rejected`. |
 | `petty_cash_transactions` | Transaksi kas keluar (`OUT`); kategori, referensi CoA, status `posted`/`void`, metadata void. |
 | `petty_cash_transactions.evidence_*` | Path unik, nama asli, MIME, dan ukuran bukti. Metadata nullable untuk transaksi lama; transaksi baru wajib memiliki file. |
+| `petty_cash_transactions.nomor_transaksi` | Nomor manusia `KK-001` dan seterusnya; unik dan immutable, UUID tetap menjadi primary key internal. |
+| `petty_cash_transactions.nomor_bukti` | Nomor manusia `BT-YYYYMM-001` untuk bukti; unik dan immutable. |
+| `transaction_number_counter` | Counter atomik global nomor transaksi. |
+| `evidence_number_counter` | Counter atomik per periode YYYYMM untuk nomor bukti. |
 | `expense_categories` | Kategori pengeluaran; dapat dipetakan ke akun CoA beban. |
 | `chart_of_accounts` | Chart of Accounts (aset/liabilitas/ekuitas/pendapatan/beban). |
 | `journal_entries` / `journal_details` | Jurnal append-only untuk pencatatan otomatis terkait kas kecil. |

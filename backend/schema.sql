@@ -146,6 +146,228 @@ alter table public.petty_cash_transactions
   add column if not exists evidence_size bigint;
 
 alter table public.petty_cash_transactions
+  add column if not exists nomor_transaksi text,
+  add column if not exists nomor_bukti text;
+
+alter table public.petty_cash_transactions
+  drop constraint if exists petty_cash_transactions_nomor_transaksi_check;
+alter table public.petty_cash_transactions
+  add constraint petty_cash_transactions_nomor_transaksi_check
+  check (nomor_transaksi is null or nomor_transaksi ~ '^KK-[0-9]{3,}$');
+alter table public.petty_cash_transactions
+  drop constraint if exists petty_cash_transactions_nomor_bukti_check;
+alter table public.petty_cash_transactions
+  add constraint petty_cash_transactions_nomor_bukti_check
+  check (nomor_bukti is null or nomor_bukti ~ '^BT-[0-9]{6}-[0-9]{3,}$');
+
+create table if not exists public.transaction_number_counter (
+  id smallint primary key check (id = 1),
+  last_number bigint not null default 0 check (last_number >= 0)
+);
+insert into public.transaction_number_counter (id, last_number)
+values (1, 0)
+on conflict (id) do nothing;
+
+create table if not exists public.evidence_number_counter (
+  period text primary key
+    check (period ~ '^[0-9]{6}$'),
+  last_number bigint not null default 0 check (last_number >= 0)
+);
+
+create unique index if not exists petty_cash_transactions_nomor_transaksi_uq
+  on public.petty_cash_transactions (nomor_transaksi)
+  where nomor_transaksi is not null;
+create unique index if not exists petty_cash_transactions_nomor_bukti_uq
+  on public.petty_cash_transactions (nomor_bukti)
+  where nomor_bukti is not null;
+
+-- Backfill is consistent and idempotent. Existing UUIDs and evidence objects
+-- are not changed. Run this migration twice; rows already numbered are left intact.
+-- Backfill must be allowed to update rows that were already voided. The
+-- immutable-transaction trigger is recreated at the end of this schema.
+drop trigger if exists petty_cash_transactions_protect_immutability
+  on public.petty_cash_transactions;
+
+do $$
+declare
+  transaction_count bigint;
+  missing_transaction_number bigint;
+  missing_evidence_number bigint;
+  earliest_transaction timestamptz;
+  latest_transaction timestamptz;
+begin
+  select count(*),
+         count(*) filter (where nomor_transaksi is null),
+         count(*) filter (where evidence_path is not null and nomor_bukti is null),
+         min(created_at),
+         max(created_at)
+  into transaction_count,
+       missing_transaction_number,
+       missing_evidence_number,
+       earliest_transaction,
+       latest_transaction
+  from public.petty_cash_transactions;
+  raise notice 'Ringkasan migrasi nomor: % transaksi; % tanpa nomor KK; % bukti tanpa nomor BT; rentang created_at % sampai %.',
+    transaction_count,
+    missing_transaction_number,
+    missing_evidence_number,
+    coalesce(earliest_transaction, '-infinity'::timestamptz),
+    coalesce(latest_transaction, '-infinity'::timestamptz);
+end;
+$$;
+
+with existing_numbers as (
+  select coalesce(max(cast(split_part(nomor_transaksi, '-', 2) as bigint)), 0) as max_number
+  from public.petty_cash_transactions
+  where nomor_transaksi ~ '^KK-[0-9]{3,}$'
+),
+ranked as (
+  select transaction.id,
+    row_number() over (
+      order by coalesce(transaction.created_at, 'infinity'::timestamptz),
+               transaction.transaction_date,
+               transaction.id::text
+    ) as rn
+  from public.petty_cash_transactions as transaction
+  cross join existing_numbers
+  where transaction.nomor_transaksi is null
+),
+numbered as (
+  select ranked.id,
+    ranked.rn + existing_numbers.max_number as number
+  from ranked
+  cross join existing_numbers
+)
+update public.petty_cash_transactions as transaction
+set nomor_transaksi = 'KK-' || lpad(numbered.number::text, 3, '0')
+from numbered
+where transaction.id = numbered.id;
+
+with ordered_existing as (
+  select transaction.id,
+    substr(transaction.nomor_bukti, 4, 6) as period,
+    cast(split_part(transaction.nomor_bukti, '-', 3) as bigint) as sequence
+  from public.petty_cash_transactions as transaction
+  where transaction.nomor_bukti ~ '^BT-[0-9]{6}-[0-9]{3,}$'
+),
+period_maxima as (
+  select period, coalesce(max(sequence), 0) as max_number
+  from ordered_existing
+  group by period
+),
+ordered_missing as (
+  select transaction.id,
+    to_char(transaction.transaction_date, 'YYYYMM') as period,
+    row_number() over (
+      partition by to_char(transaction.transaction_date, 'YYYYMM')
+      order by transaction.transaction_date,
+               coalesce(transaction.created_at, 'infinity'::timestamptz),
+               transaction.id::text
+    ) as rn
+  from public.petty_cash_transactions as transaction
+  where transaction.evidence_path is not null
+    and transaction.nomor_bukti is null
+),
+numbered_evidence as (
+  select ordered_missing.id,
+    ordered_missing.period,
+    coalesce(period_maxima.max_number, 0) + ordered_missing.rn as number
+  from ordered_missing
+  left join period_maxima on period_maxima.period = ordered_missing.period
+)
+update public.petty_cash_transactions as transaction
+set nomor_bukti = 'BT-' || numbered_evidence.period || '-'
+                  || lpad(numbered_evidence.number::text, 3, '0')
+from numbered_evidence
+where transaction.id = numbered_evidence.id;
+
+insert into public.evidence_number_counter (period, last_number)
+select period, max_number
+from (
+  select substr(nomor_bukti, 4, 6) as period,
+         max(cast(split_part(nomor_bukti, '-', 3) as bigint)) as max_number
+  from public.petty_cash_transactions
+  where nomor_bukti ~ '^BT-[0-9]{6}-[0-9]{3,}$'
+  group by substr(nomor_bukti, 4, 6)
+) as evidence_numbers
+on conflict (period) do update
+set last_number = greatest(public.evidence_number_counter.last_number,
+                           excluded.last_number);
+
+update public.transaction_number_counter as counter
+set last_number = greatest(
+  counter.last_number,
+  coalesce((
+    select max(cast(split_part(nomor_transaksi, '-', 2) as bigint))
+    from public.petty_cash_transactions
+    where nomor_transaksi ~ '^KK-[0-9]{3,}$'
+  ), 0)
+)
+where counter.id = 1;
+
+do $$
+declare
+  total_transactions bigint;
+  minimum_number text;
+  maximum_number text;
+  evidence_count bigint;
+begin
+  select count(*),
+         'KK-' || lpad(min(cast(split_part(nomor_transaksi, '-', 2) as bigint))::text, 3, '0'),
+         'KK-' || lpad(max(cast(split_part(nomor_transaksi, '-', 2) as bigint))::text, 3, '0')
+  into total_transactions, minimum_number, maximum_number
+  from public.petty_cash_transactions
+  where nomor_transaksi ~ '^KK-[0-9]{3,}$';
+  select count(*) into evidence_count
+  from public.petty_cash_transactions
+  where nomor_bukti is not null;
+  raise notice 'Hasil migrasi: % transaksi bernomor (% sampai %); % bukti bernomor.',
+    total_transactions, coalesce(minimum_number, '-'), coalesce(maximum_number, '-'), evidence_count;
+end;
+$$;
+
+create or replace function public.assign_transaction_numbers()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  next_transaction_number bigint;
+  evidence_period text;
+  next_evidence_number bigint;
+begin
+  update public.transaction_number_counter
+  set last_number = last_number + 1
+  where id = 1
+  returning last_number into next_transaction_number;
+  new.nomor_transaksi := 'KK-' || lpad(next_transaction_number::text, 3, '0');
+
+  if new.evidence_path is not null then
+    evidence_period := to_char(new.transaction_date, 'YYYYMM');
+    insert into public.evidence_number_counter (period, last_number)
+    values (evidence_period, 1)
+    on conflict (period) do update
+    set last_number = public.evidence_number_counter.last_number + 1
+    returning last_number into next_evidence_number;
+    new.nomor_bukti := 'BT-' || evidence_period || '-'
+                       || lpad(next_evidence_number::text, 3, '0');
+  else
+    new.nomor_bukti := null;
+  end if;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.assign_transaction_numbers() from public, anon, authenticated;
+
+drop trigger if exists petty_cash_transactions_assign_numbers on public.petty_cash_transactions;
+create trigger petty_cash_transactions_assign_numbers
+before insert on public.petty_cash_transactions
+for each row execute function public.assign_transaction_numbers();
+
+alter table public.petty_cash_transactions
   drop constraint if exists petty_cash_transactions_evidence_metadata_check;
 alter table public.petty_cash_transactions
   add constraint petty_cash_transactions_evidence_metadata_check
@@ -862,7 +1084,8 @@ grant select, insert on public.petty_cash_transactions to authenticated;
 
 -- View: transaksi dengan nama akun, kategori, dan pencreator —
 -- menyederhanakan query join untuk filter laporan sisi-klien.
-create or replace view public.transaction_details as
+drop view if exists public.transaction_details;
+create view public.transaction_details as
 select
   t.id,
   t.account_id,
@@ -878,7 +1101,9 @@ select
   t.amount,
   t.status,
   t.created_at,
-  t.request_id
+  t.request_id,
+  t.nomor_transaksi,
+  t.nomor_bukti
 from public.petty_cash_transactions t
 left join public.petty_cash_accounts    a on t.account_id  = a.id
 left join public.expense_categories     c on t.category_id = c.id
@@ -1284,6 +1509,12 @@ as $$
 begin
   if tg_op = 'DELETE' then
     raise exception 'Transaksi tidak boleh dihapus. Gunakan pembatalan transaksi.'
+      using errcode = '42501';
+  end if;
+
+  if new.nomor_transaksi is distinct from old.nomor_transaksi
+    or new.nomor_bukti is distinct from old.nomor_bukti then
+    raise exception 'Nomor transaksi dan nomor bukti tidak dapat diubah.'
       using errcode = '42501';
   end if;
 
