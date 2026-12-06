@@ -1044,15 +1044,9 @@ function closingEligibility(accountId, monthStr) {
   if (!monthStr) return { valid: false, message: 'Pilih bulan tutup buku.' };
   const endDate = `${monthStr}-${String(getLastDayOfMonth(monthStr)).padStart(2, '0')}`;
   if (endDate > jakartaDateString()) {
-    const formattedDate = new Intl.DateTimeFormat('id-ID', {
-      timeZone: 'Asia/Jakarta',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric'
-    }).format(new Date(`${endDate}T00:00:00+07:00`));
     return {
       valid: false,
-      message: `Tutup buku hanya bisa dilakukan pada akhir bulan (mulai tanggal ${formattedDate})`
+      message: `Tutup buku hanya bisa dilakukan pada akhir bulan (mulai tanggal ${closingMonthEndLabel(monthStr)})`
     };
   }
   if (!accountId) return { valid: false, message: 'Pilih akun kas sebelum menyimpan.' };
@@ -1073,6 +1067,16 @@ function closingEligibility(accountId, monthStr) {
     return { valid: false, message: `Tutup buku bulan ${monthLabel} terlebih dahulu.` };
   }
   return { valid: true, message: '' };
+}
+
+function closingMonthEndLabel(monthStr) {
+  const endDate = `${monthStr}-${String(getLastDayOfMonth(monthStr)).padStart(2, '0')}`;
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  }).format(new Date(`${endDate}T00:00:00+07:00`));
 }
 
 function accountBalanceAsOf(accountId, dateStr) {
@@ -1565,6 +1569,9 @@ function updateMonthlyClosingSummary() {
   const eligibility = closingEligibility(accountId, monthStr);
   const monthInput = $('#field-closing_month');
   const monthError = $('#field-closing_month-error');
+  $('#field-closing_month-info').textContent = monthStr
+    ? `Bisa ditutup mulai ${closingMonthEndLabel(monthStr)}`
+    : '';
   monthError.textContent = eligibility.valid ? '' : eligibility.message;
   monthInput.classList.toggle('field-invalid', !eligibility.valid && Boolean(monthStr));
 
@@ -1604,7 +1611,7 @@ function monthlyClosingForm(item = {}) {
   const monthValue = item.closing_month?.slice(0, 7) || state.closingMonth;
   const existing = item.id ? state.monthlyClosings.find((c) => c.id === item.id) : null;
   const summary = existing ? { endingBalance: Number(existing.ending_balance) } : { endingBalance: 0 };
-  return `<label for="field-account_id">Akun kas</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun kas</option>${accountOptions}</select><label for="field-closing_month">Bulan tutup buku</label><input id="field-closing_month" name="closing_month" type="month" value="${monthValue}" required aria-describedby="field-closing_month-error"><p id="field-closing_month-error" class="inline-field-error" aria-live="polite"></p><fieldset class="summary-grid"><legend>Ringkasan otomatis</legend><div class="summary-item"><span class="summary-label">Saldo awal</span><span id="field-summary-starting" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total masuk</span><span id="field-summary-inflows" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total keluar</span><span class="amount" id="field-summary-outflows">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Penyesuaian</span><input id="field-adjustment" name="adjustment" type="number" step="any" value="0" aria-describedby="field-adjustment-error"><p id="field-adjustment-error" class="inline-field-error" aria-live="polite"></p></div><div class="summary-item summary-end"><span class="summary-label">Saldo akhir</span><span id="field-summary-ending" class="amount diff-zero">${money(0)}</span></div></fieldset><label id="field-notes-label" for="field-notes">Keterangan</label><textarea id="field-notes" name="notes" maxlength="240" placeholder="Opsional: catatan penutupan buku bulan ini">${escapeHtml(item.notes || '')}</textarea><p id="field-notes-error" class="inline-field-error" aria-live="polite"></p>`;
+  return `<label for="field-account_id">Akun kas</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun kas</option>${accountOptions}</select><label for="field-closing_month">Bulan tutup buku</label><input id="field-closing_month" name="closing_month" type="month" value="${monthValue}" required aria-describedby="field-closing_month-info field-closing_month-error"><p id="field-closing_month-info" class="cell-sub" aria-live="polite"></p><p id="field-closing_month-error" class="inline-field-error" aria-live="polite"></p><fieldset class="summary-grid"><legend>Ringkasan otomatis</legend><div class="summary-item"><span class="summary-label">Saldo awal</span><span id="field-summary-starting" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total masuk</span><span id="field-summary-inflows" class="amount">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Total keluar</span><span class="amount" id="field-summary-outflows">${money(0)}</span></div><div class="summary-item"><span class="summary-label">Penyesuaian</span><input id="field-adjustment" name="adjustment" type="number" step="any" value="0" aria-describedby="field-adjustment-error"><p id="field-adjustment-error" class="inline-field-error" aria-live="polite"></p></div><div class="summary-item summary-end"><span class="summary-label">Saldo akhir</span><span id="field-summary-ending" class="amount diff-zero">${money(0)}</span></div></fieldset><label id="field-notes-label" for="field-notes">Keterangan</label><textarea id="field-notes" name="notes" maxlength="240" placeholder="Opsional: catatan penutupan buku bulan ini">${escapeHtml(item.notes || '')}</textarea><p id="field-notes-error" class="inline-field-error" aria-live="polite"></p>`;
 }
 
 function openEditor(entity, item = null) {
