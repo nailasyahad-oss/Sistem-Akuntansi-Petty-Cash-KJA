@@ -1,0 +1,2 @@
+[functions.upload-transaction-evidence]
+verify_jwt = true

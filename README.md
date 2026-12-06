@@ -12,6 +12,7 @@ Aplikasi web untuk mengelola akun kas kecil, pengajuan pengisian dana, persetuju
 
 - **Frontend:** HTML, CSS (`frontend/style.new.css`), dan JavaScript modular (`frontend/script.js` + modul pendukung).
 - **Database & Auth:** Supabase PostgreSQL dan Supabase Auth (email/password).
+- **Bukti transaksi:** Supabase Storage privat (`transaction-evidence`) dan Edge Function untuk validasi file.
 - **Akses data:** Supabase JavaScript client v2 dari browser (`@supabase/supabase-js@2` via CDN).
 - **Ekspor (lazy-load via CDN):** SheetJS `xlsx@0.18.5` (Excel) dan `jspdf@2.5.1` + `jspdf-autotable@3.5.3` (PDF). Pustaka dimuat saat aksi ekspor dan memerlukan koneksi internet.
 - **Hosting demo:** GitHub Pages dari branch `main` (root).
@@ -56,6 +57,7 @@ Akun dibuat di Supabase Auth, lalu profil ditambahkan ke tabel `public.users` de
 | `petty_cash_accounts` | Akun kas kecil; saldo awal (Rp0), `min_balance`, status aktif. |
 | `petty_cash_requests` | Pengajuan pengisian dana; status `pending`/`approved`/`rejected`. |
 | `petty_cash_transactions` | Transaksi kas keluar (`OUT`); kategori, referensi CoA, status `posted`/`void`, metadata void. |
+| `petty_cash_transactions.evidence_*` | Path unik, nama asli, MIME, dan ukuran bukti. Metadata nullable untuk transaksi lama; transaksi baru wajib memiliki file. |
 | `expense_categories` | Kategori pengeluaran; dapat dipetakan ke akun CoA beban. |
 | `chart_of_accounts` | Chart of Accounts (aset/liabilitas/ekuitas/pendapatan/beban). |
 | `journal_entries` / `journal_details` | Jurnal append-only untuk pencatatan otomatis terkait kas kecil. |
@@ -76,6 +78,7 @@ Akun dibuat di Supabase Auth, lalu profil ditambahkan ke tabel `public.users` de
    - Disetujui = saldo akun bertambah (melalui perhitungan berbasis request approved)
    - Ditolak = saldo tidak berubah (alasan wajib)
 5. ADMIN mencatat transaksi kas keluar (OUT): akun, tanggal, kategori, uraian, nominal
+   - Bukti JPG/JPEG, PNG, atau PDF wajib diunggah (maksimal 5 MB)
    - Kategori wajib/terpetakan sesuai aturan aplikasi & schema
    - Saldo tidak cukup → ditolak oleh trigger validasi saldo
 6. Koreksi: ADMIN membatalkan transaksi (void) dengan alasan (min. 5 karakter)
@@ -85,6 +88,17 @@ Akun dibuat di Supabase Auth, lalu profil ditambahkan ke tabel `public.users` de
 9. Laporan → Ringkasan bulanan, Buku kas, Rekap, Ekspor (Excel/PDF)
 10. Logout
 ```
+
+### Bukti Transaksi
+
+File disimpan secara privat di bucket Supabase Storage `transaction-evidence`; nama object dibuat dari ID transaksi dan nilai acak, bukan nama asli. Nama asli, MIME, ukuran, dan path disimpan pada kolom `evidence_path`, `evidence_name`, `evidence_type`, dan `evidence_size` di `petty_cash_transactions`. Tautan bukti hanya dibuat sementara saat dibuka. Bukti transaksi immutable setelah pencatatan, termasuk setelah transaksi dibatalkan.
+
+Untuk mengaktifkan fitur di project Supabase:
+
+1. Terapkan `backend/schema.sql` pada SQL Editor agar bucket privat, batas ukuran/jenis, metadata, policy, dan trigger validasi transaksi dibuat.
+2. Deploy fungsi `upload-transaction-evidence` dengan Supabase CLI dari root project: `supabase functions deploy upload-transaction-evidence`. Fungsi memeriksa role ADMIN, ukuran, ekstensi, MIME, dan signature isi file sebelum mengunggah. Daftar CORS mencakup domain GitHub Pages project ini, `localhost:4173`, `127.0.0.1:4173`, dan origin `null` untuk pembukaan `file://`; sesuaikan jika frontend dihosting pada domain lain.
+
+Transaksi lama tetap valid dengan metadata bukti `NULL` dan ditampilkan sebagai “Tidak ada bukti”. Pengajuan pengisian saldo hanya membuat jurnal kas masuk melalui persetujuan Manager, bukan transaksi pengeluaran; alur pengajuan tidak diubah oleh kewajiban bukti transaksi ini.
 
 ## Fitur Utama
 

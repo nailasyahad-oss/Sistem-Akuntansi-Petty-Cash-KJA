@@ -59,6 +59,74 @@ const navItems = [
 ];
 
 let reportFilterDebounceTimer;
+let selectedEvidenceFile = null;
+let evidencePreviewUrl = null;
+
+const evidenceMimeByExtension = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  pdf: 'application/pdf'
+};
+
+async function validateEvidenceFile(file) {
+  if (!file) return { error: 'Bukti transaksi wajib diunggah.' };
+  if (file.size > 5 * 1024 * 1024) return { error: 'Ukuran file maksimal 5 MB.' };
+  if (file.size < 1) return { error: 'File bukti kosong atau tidak valid.' };
+
+  const extension = file.name.split('.').pop()?.toLowerCase();
+  const expectedType = evidenceMimeByExtension[extension];
+  if (!expectedType || (file.type && file.type !== expectedType)) {
+    return { error: 'Format file harus JPG, PNG, atau PDF.' };
+  }
+
+  const signature = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  const isJpeg = signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
+  const isPng = signature.length >= 8
+    && signature[0] === 0x89 && signature[1] === 0x50 && signature[2] === 0x4e
+    && signature[3] === 0x47 && signature[4] === 0x0d && signature[5] === 0x0a
+    && signature[6] === 0x1a && signature[7] === 0x0a;
+  const isPdf = signature[0] === 0x25 && signature[1] === 0x50
+    && signature[2] === 0x44 && signature[3] === 0x46 && signature[4] === 0x2d;
+  if ((expectedType === 'image/jpeg' && !isJpeg)
+    || (expectedType === 'image/png' && !isPng)
+    || (expectedType === 'application/pdf' && !isPdf)) {
+    return { error: 'Format file harus JPG, PNG, atau PDF.' };
+  }
+
+  return { type: expectedType, extension };
+}
+
+function clearEvidencePreview() {
+  if (evidencePreviewUrl) URL.revokeObjectURL(evidencePreviewUrl);
+  evidencePreviewUrl = null;
+  selectedEvidenceFile = null;
+}
+
+async function selectEvidenceFile(input) {
+  clearFieldError('evidence');
+  clearEvidencePreview();
+  const preview = $('#evidence-file-preview');
+  preview.replaceChildren();
+  const file = input.files?.[0];
+  if (!file) return;
+
+  const validation = await validateEvidenceFile(file);
+  if (validation.error) {
+    input.value = '';
+    showFieldError('evidence', validation.error);
+    return;
+  }
+
+  selectedEvidenceFile = file;
+  evidencePreviewUrl = URL.createObjectURL(file);
+  if (validation.type === 'application/pdf') {
+    preview.innerHTML = `<span class="evidence-pdf-icon" aria-hidden="true">PDF</span><span class="evidence-file-name">${escapeHtml(file.name)}</span>`;
+  } else {
+    preview.innerHTML = `<img class="evidence-upload-thumbnail" src="${evidencePreviewUrl}" alt="Pratinjau bukti transaksi"><span class="evidence-file-name">${escapeHtml(file.name)}</span>`;
+  }
+  preview.insertAdjacentHTML('beforeend', '<button class="small-action danger" type="button" data-evidence-remove>Hapus</button>');
+}
 
 function showLoading(show, compact = false) {
   const loading = $('#loading');
@@ -725,7 +793,7 @@ function requestRows(list, compact = false) {
 }
 
 function transactionRows(list, compact = false) {
-  if (!list.length) return tableEmpty(compact ? 3 : 7, 'Belum ada transaksi', 'Transaksi kas kecil akan tampil di sini.');
+  if (!list.length) return tableEmpty(compact ? 3 : 8, 'Belum ada transaksi', 'Transaksi kas kecil akan tampil di sini.');
   return list.map((item) => {
     let journalLines = '';
     if (!compact) {
@@ -759,8 +827,51 @@ function transactionRows(list, compact = false) {
         ? '—'
         : `<button class="small-action danger" data-action="void" data-entity="transaction" data-id="${item.id}">Batalkan</button>`
       : '—';
-    return `<tr class="${rowClass}"><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td><div class="row-actions">${actions}</div></td>`}</tr>`;
+    const evidenceCell = item.evidence_path
+      ? `<button class="evidence-link" type="button" data-evidence-id="${item.id}"><span aria-hidden="true">▧</span> Lihat bukti</button>`
+      : '<span class="cell-sub no-evidence">Tidak ada bukti</span>';
+    return `<tr class="${rowClass}"><td><strong>${escapeHtml(item.description)}</strong><span class="cell-sub">${dateLabel(item.transaction_date)}</span></td>${compact ? '' : `<td class="journal-entry-cell">${journalLines}</td><td>${escapeHtml(accountName(item.account_id))}</td>`}<td><span class="badge ${item.transaction_type === 'IN' ? 'badge-approved' : 'badge-pending'}">${transactionTypeLabel}</span>${voidBadge}</td>${compact ? '' : `<td><span class="cell-sub">${escapeHtml(categoryName(item.category_id))}</span></td>`}<td class="amount">${money(item.amount)}</td>${compact ? '' : `<td>${evidenceCell}</td><td><div class="row-actions">${actions}</div></td>`}</tr>`;
   }).join('');
+}
+
+async function openEvidencePreview(transaction) {
+  const dialog = $('#evidence-dialog');
+  const preview = $('#evidence-dialog-preview');
+  const metadata = $('#evidence-dialog-meta');
+  preview.innerHTML = '<p class="cell-sub">Memuat bukti transaksi...</p>';
+  $('#evidence-download').hidden = true;
+  $('#evidence-new-tab').hidden = true;
+  $('#evidence-dialog-title').textContent = transaction.description;
+  metadata.textContent = `${dateLabel(transaction.transaction_date)} · ${money(transaction.amount)}`;
+  dialog.showModal();
+
+  try {
+    const bucket = supabaseClient.storage.from('transaction-evidence');
+    const [previewResult, downloadResult] = await Promise.all([
+      bucket.createSignedUrl(transaction.evidence_path, 300),
+      bucket.createSignedUrl(transaction.evidence_path, 300, { download: transaction.evidence_name })
+    ]);
+    if (previewResult.error) throw previewResult.error;
+    if (downloadResult.error) throw downloadResult.error;
+
+    const previewUrl = previewResult.data.signedUrl;
+    const downloadLink = $('#evidence-download');
+    const newTabLink = $('#evidence-new-tab');
+    downloadLink.href = downloadResult.data.signedUrl;
+    downloadLink.download = transaction.evidence_name;
+    newTabLink.href = previewUrl;
+    downloadLink.hidden = false;
+    newTabLink.hidden = false;
+
+    if (transaction.evidence_type === 'application/pdf') {
+      preview.innerHTML = `<iframe class="evidence-pdf-preview" src="${previewUrl}" title="Bukti transaksi PDF"></iframe>`;
+    } else {
+      preview.innerHTML = `<img class="evidence-large-image" src="${previewUrl}" alt="Bukti transaksi ${escapeHtml(transaction.evidence_name)}" title="Klik untuk memperbesar atau memperkecil">`;
+    }
+  } catch (error) {
+    preview.innerHTML = '<p class="inline-error">Bukti transaksi tidak dapat dimuat. Coba kembali beberapa saat lagi.</p>';
+    notify(`Bukti transaksi tidak dapat dibuka: ${errorMessage(error)}`, 'error');
+  }
 }
 
 function dashboardMarkup() {
@@ -812,7 +923,7 @@ function filteredTransactions() {
 function transactionsMarkup() {
   const addButton = isAdmin() ? '<button class="button button-primary" data-action="new" data-entity="transaction">＋ Catat transaksi</button>' : '';
   return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div>
-    <section class="panel"><div class="table-wrap"><table class="transactions-table"><thead><tr><th>Uraian</th><th>Jurnal</th><th>Akun kas</th><th>Jenis</th><th>Kategori</th><th>Nominal</th><th>Tindakan</th></tr></thead><tbody>${transactionRows(filteredTransactions())}</tbody></table></div></section>`;
+    <section class="panel"><div class="table-wrap"><table class="transactions-table"><thead><tr><th>Uraian</th><th>Jurnal</th><th>Akun kas</th><th>Jenis</th><th>Kategori</th><th>Nominal</th><th>Bukti</th><th>Tindakan</th></tr></thead><tbody>${transactionRows(filteredTransactions())}</tbody></table></div></section>`;
 }
 
 function accountsMarkup() {
@@ -878,7 +989,7 @@ function transactionForm() {
   const categoryField = state.categories.length
     ? `<label for="field-category_id">Kategori pengeluaran</label><select id="field-category_id" name="category_id" required><option value="">Pilih kategori</option>${categoryOptions}</select>`
     : '<p class="cell-sub">Kategori belum tersedia. Jalankan blok kategori pada schema SQL terlebih dahulu.</p>';
-  return `<label for="field-account_id">Akun kas kecil</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun</option>${accountOptions}</select>${field('Tanggal transaksi', 'transaction_date', new Date().toISOString().slice(0, 10), 'date')}${categoryField}<label for="field-description">Uraian pengeluaran</label><textarea id="field-description" name="description" maxlength="240" required placeholder="Contoh: pembelian ATK"></textarea><label for="field-amount">Nominal pengeluaran (Rp)</label><input id="field-amount" name="amount" type="number" min="1" step="1" required><p id="field-amount-error" class="inline-field-error" aria-live="polite"></p><p class="cell-sub">Pengisian saldo dilakukan melalui pengajuan dan persetujuan manager.</p>`;
+  return `<label for="field-account_id">Akun kas kecil</label><select id="field-account_id" name="account_id" required><option value="">Pilih akun</option>${accountOptions}</select>${field('Tanggal transaksi', 'transaction_date', new Date().toISOString().slice(0, 10), 'date')}${categoryField}<label for="field-description">Uraian pengeluaran</label><textarea id="field-description" name="description" maxlength="240" required placeholder="Contoh: pembelian ATK"></textarea><label for="field-amount">Nominal pengeluaran (Rp)</label><input id="field-amount" name="amount" type="number" min="1" step="1" required><p id="field-amount-error" class="inline-field-error" aria-live="polite"></p><label for="field-evidence">Bukti transaksi <span class="required-mark">*</span></label><input id="field-evidence" name="evidence" type="file" accept="image/*,application/pdf" capture="environment" aria-required="true" aria-describedby="field-evidence-error evidence-file-preview"><p id="field-evidence-error" class="inline-field-error" aria-live="polite"></p><div id="evidence-file-preview" class="evidence-upload-preview"></div><p class="cell-sub">Format JPG, JPEG, PNG, atau PDF. Ukuran maksimal 5 MB.</p><p class="cell-sub">Pengisian saldo dilakukan melalui pengajuan dan persetujuan manager.</p>`;
 }
 
 function accountForm(item = {}) {
@@ -959,6 +1070,7 @@ function openEditor(entity, item = null) {
   if (entity === 'transaction' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum mencatat transaksi.', 'error');
   if (entity === 'cash-count' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum mencatat kas opname.', 'error');
   if (entity === 'closing' && !state.accounts.some((account) => account.is_active)) return notify('Tambahkan akun kas aktif sebelum menutup buku.', 'error');
+  clearEvidencePreview();
   state.editing = { entity, id: item?.id || null };
   const names = { request: 'pengajuan', transaction: 'transaksi', account: 'akun kas', 'cash-count': 'kas opname', closing: 'tutup buku' };
   $('#dialog-kicker').textContent = item ? 'UBAH DATA' : 'DATA BARU';
@@ -970,6 +1082,76 @@ function openEditor(entity, item = null) {
   if (entity === 'closing') updateMonthlyClosingSummary();
 }
 
+async function insertTransactionWithEvidence(payload, file) {
+  const transactionId = crypto.randomUUID();
+  let uploadedPath = null;
+  try {
+    const { data: sessionData, error: sessionError } = await supabaseClient.auth.getSession();
+    if (sessionError) throw sessionError;
+    if (!sessionData.session) throw new Error('Sesi berakhir. Silakan masuk kembali.');
+    const uploadForm = new FormData();
+    uploadForm.append('transaction_id', transactionId);
+    uploadForm.append('file', file, file.name);
+    const uploadResponse = await fetch(`${SUPABASE_URL}/functions/v1/upload-transaction-evidence`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sessionData.session.access_token}`,
+        apikey: SUPABASE_ANON_KEY
+      },
+      body: uploadForm
+    });
+    const uploadText = await uploadResponse.text();
+    let uploadResult;
+    try {
+      uploadResult = JSON.parse(uploadText);
+    } catch {
+      throw new Error(`Layanan unggah bukti tidak tersedia (HTTP ${uploadResponse.status}).`);
+    }
+    if (!uploadResponse.ok) {
+      throw new Error(uploadResult.error || `Bukti gagal diunggah (HTTP ${uploadResponse.status}).`);
+    }
+    const storagePath = uploadResult?.path;
+    if (typeof storagePath === 'string') uploadedPath = storagePath;
+    if (typeof storagePath !== 'string' || !uploadResult.name || !uploadResult.type || !uploadResult.size) {
+      throw new Error('Respons layanan unggah bukti tidak lengkap.');
+    }
+    if (uploadResult.name !== file.name || uploadResult.size !== file.size
+      || !Object.values(evidenceMimeByExtension).includes(uploadResult.type)) {
+      throw new Error('Metadata bukti dari layanan unggah tidak sesuai.');
+    }
+
+    const result = await supabaseClient.from('petty_cash_transactions').insert({
+      ...payload,
+      id: transactionId,
+      evidence_path: storagePath,
+      evidence_name: uploadResult.name,
+      evidence_type: uploadResult.type,
+      evidence_size: uploadResult.size
+    });
+    if (result.error) {
+      const { error: cleanupError } = await supabaseClient.storage
+        .from('transaction-evidence')
+        .remove([storagePath]);
+      uploadedPath = null;
+      if (cleanupError) {
+        throw new Error(`${errorMessage(result.error)} File sementara juga gagal dibersihkan: ${errorMessage(cleanupError)}`);
+      }
+      return result;
+    }
+    return result;
+  } catch (error) {
+    if (uploadedPath) {
+      const { error: cleanupError } = await supabaseClient.storage
+        .from('transaction-evidence')
+        .remove([uploadedPath]);
+      if (cleanupError) {
+        return { error: new Error(`${errorMessage(error)} File sementara juga gagal dibersihkan: ${errorMessage(cleanupError)}`) };
+      }
+    }
+    return { error };
+  }
+}
+
 async function saveRecord(event) {
   event.preventDefault();
   if (!state.editing) return;
@@ -977,6 +1159,16 @@ async function saveRecord(event) {
   if (entity === 'transaction' && id) {
     notify('Transaksi yang sudah dicatat tidak dapat diubah. Gunakan Batalkan untuk koreksi.', 'error');
     return;
+  }
+  let evidenceValidation = null;
+  let evidenceFile = null;
+  if (entity === 'transaction') {
+    evidenceFile = $('#field-evidence')?.files?.[0] || selectedEvidenceFile;
+    evidenceValidation = await validateEvidenceFile(evidenceFile);
+    if (evidenceValidation.error) {
+      showFieldError('evidence', evidenceValidation.error);
+      return;
+    }
   }
   const formData = new FormData(event.currentTarget);
   const values = Object.fromEntries(formData.entries());
@@ -1048,9 +1240,11 @@ async function saveRecord(event) {
   const button = $('#save-record');
   button.disabled = true;
   button.textContent = 'Menyimpan...';
-  const result = id
-    ? await supabaseClient.from(table).update(payload).eq('id', id)
-    : await supabaseClient.from(table).insert(payload);
+  const result = entity === 'transaction'
+    ? await insertTransactionWithEvidence(payload, evidenceFile)
+    : id
+      ? await supabaseClient.from(table).update(payload).eq('id', id)
+      : await supabaseClient.from(table).insert(payload);
   button.disabled = false;
   button.textContent = 'Simpan';
   if (result.error) {
@@ -1061,7 +1255,10 @@ async function saveRecord(event) {
       window.setTimeout(() => notify(balanceErrorMessage(displayedError), 'error'), 220);
       return;
     }
-    if (entity === 'transaction') showFieldError('amount', displayedError);
+    if (entity === 'transaction') {
+      if (/bukti|file|format|ukuran/i.test(displayedError)) showFieldError('evidence', displayedError);
+      else showFieldError('amount', displayedError);
+    }
     notify(displayedError, 'error');
     return;
   }
@@ -1134,6 +1331,12 @@ $('#main-nav').addEventListener('click', (event) => {
 });
 
 $('#content').addEventListener('click', async (event) => {
+  const evidenceButton = event.target.closest('[data-evidence-id]');
+  if (evidenceButton) {
+    const transaction = state.transactions.find((item) => item.id === evidenceButton.dataset.evidenceId);
+    if (transaction?.evidence_path) await openEvidencePreview(transaction);
+    return;
+  }
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) return setView(viewButton.dataset.view);
   const accountTab = event.target.closest('[data-account-tab]');
@@ -1254,6 +1457,9 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('change', async (event) => {
+  if (event.target.matches('#field-evidence')) {
+    await selectEvidenceFile(event.target);
+  }
   if (event.target.matches('[data-filter]')) {
     state.filter = event.target.value;
     renderView();
@@ -1301,12 +1507,43 @@ document.addEventListener('change', async (event) => {
 
 $('#record-form').addEventListener('submit', saveRecord);
 $('#record-dialog').addEventListener('click', (event) => {
+  if (event.target.closest('[data-evidence-remove]')) {
+    clearEvidencePreview();
+    const input = $('#field-evidence');
+    if (input) input.value = '';
+    $('#evidence-file-preview')?.replaceChildren();
+    clearFieldError('evidence');
+    return;
+  }
   if (event.target.matches('[data-close-dialog]')) $('#record-dialog').close();
 });
 $('#toast').addEventListener('click', (event) => {
   if (event.target.closest('.toast-close')) $('#toast').classList.remove('show');
 });
-$('#record-dialog').addEventListener('close', () => { state.editing = null; });
+$('#record-dialog').addEventListener('close', () => {
+  state.editing = null;
+  clearEvidencePreview();
+});
+$('#evidence-dialog').addEventListener('click', (event) => {
+  if (event.target === event.currentTarget || event.target.closest('[data-evidence-close]')) {
+    event.currentTarget.close();
+    return;
+  }
+  if (event.target.matches('.evidence-large-image')) {
+    event.target.classList.toggle('zoomed');
+  }
+});
+$('#evidence-dialog').addEventListener('cancel', (event) => {
+  event.preventDefault();
+  event.currentTarget.close();
+});
+document.addEventListener('keydown', (event) => {
+  const dialog = $('#evidence-dialog');
+  if (event.key === 'Escape' && dialog.open) {
+    event.preventDefault();
+    dialog.close();
+  }
+});
 
 async function initialize() {
   showLoading(true);

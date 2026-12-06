@@ -139,6 +139,125 @@ create table if not exists public.petty_cash_transactions (
   constraint petty_cash_transactions_out_only check (transaction_type = 'OUT')
 );
 
+alter table public.petty_cash_transactions
+  add column if not exists evidence_path text,
+  add column if not exists evidence_name text,
+  add column if not exists evidence_type text,
+  add column if not exists evidence_size bigint;
+
+alter table public.petty_cash_transactions
+  drop constraint if exists petty_cash_transactions_evidence_metadata_check;
+alter table public.petty_cash_transactions
+  add constraint petty_cash_transactions_evidence_metadata_check
+  check (
+    (evidence_path is null and evidence_name is null and evidence_type is null and evidence_size is null)
+    or (
+      evidence_path is not null
+      and evidence_name is not null
+      and length(evidence_name) between 1 and 255
+      and evidence_type is not null
+      and evidence_type in ('image/jpeg', 'image/png', 'application/pdf')
+      and evidence_size is not null
+      and evidence_size between 1 and 5242880
+    )
+  );
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'transaction-evidence',
+  'transaction-evidence',
+  false,
+  5242880,
+  array['image/jpeg', 'image/png', 'application/pdf']::text[]
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = 5242880,
+    allowed_mime_types = array['image/jpeg', 'image/png', 'application/pdf']::text[];
+
+drop policy if exists transaction_evidence_read_authenticated on storage.objects;
+drop policy if exists transaction_evidence_insert_admin on storage.objects;
+drop policy if exists transaction_evidence_delete_unreferenced_admin on storage.objects;
+
+create policy transaction_evidence_read_authenticated
+  on storage.objects for select to authenticated
+  using (
+    bucket_id = 'transaction-evidence'
+    and public.current_app_role() in ('ADMIN', 'MANAGER')
+  );
+
+create policy transaction_evidence_delete_unreferenced_admin
+  on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'transaction-evidence'
+    and public.current_app_role() = 'ADMIN'
+    and not exists (
+      select 1
+      from public.petty_cash_transactions as saved_row
+      where saved_row.evidence_path = storage.objects.name
+    )
+  );
+
+create or replace function public.validate_petty_cash_transaction_evidence()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public, storage
+as $$
+declare
+  stored_size bigint;
+  stored_type text;
+begin
+  if new.evidence_path is null
+    or new.evidence_name is null
+    or new.evidence_type is null
+    or new.evidence_size is null then
+    raise exception 'Bukti transaksi wajib diunggah'
+      using errcode = '23514';
+  end if;
+
+  if new.evidence_type not in ('image/jpeg', 'image/png', 'application/pdf')
+    or new.evidence_size not between 1 and 5242880 then
+    raise exception 'Format bukti harus JPG, PNG, atau PDF dengan ukuran maksimal 5 MB'
+      using errcode = '23514';
+  end if;
+
+  if new.evidence_path !~* (
+    '^' || new.id::text || '/[0-9]+-[0-9a-f-]{36}\.(jpg|jpeg|png|pdf)$'
+  ) then
+    raise exception 'Path bukti transaksi tidak valid'
+      using errcode = '23514';
+  end if;
+
+  select (object.metadata ->> 'size')::bigint,
+         object.metadata ->> 'mimetype'
+  into stored_size, stored_type
+  from storage.objects as object
+  where object.bucket_id = 'transaction-evidence'
+    and object.name = new.evidence_path;
+
+  if not found then
+    raise exception 'File bukti transaksi tidak ditemukan di penyimpanan'
+      using errcode = '23503';
+  end if;
+
+  if stored_size is null
+    or stored_size <> new.evidence_size
+    or stored_size > 5242880
+    or stored_type is distinct from new.evidence_type then
+    raise exception 'Metadata bukti tidak valid atau ukuran file melebihi 5 MB'
+      using errcode = '23514';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists petty_cash_transactions_validate_evidence on public.petty_cash_transactions;
+create trigger petty_cash_transactions_validate_evidence
+before insert on public.petty_cash_transactions
+for each row execute function public.validate_petty_cash_transaction_evidence();
+
 -- [FITUR BARU] Tahap 2: kategori pengeluaran.
 -- Existing transactions remain category_id NULL and display "Tanpa kategori".
 create table if not exists public.expense_categories (
@@ -1158,6 +1277,14 @@ as $$
 begin
   if tg_op = 'DELETE' then
     raise exception 'Transaksi tidak boleh dihapus. Gunakan pembatalan transaksi.'
+      using errcode = '42501';
+  end if;
+
+  if new.evidence_path is distinct from old.evidence_path
+    or new.evidence_name is distinct from old.evidence_name
+    or new.evidence_type is distinct from old.evidence_type
+    or new.evidence_size is distinct from old.evidence_size then
+    raise exception 'Bukti transaksi tidak dapat diganti setelah transaksi disimpan.'
       using errcode = '42501';
   end if;
 
