@@ -44,14 +44,14 @@ create table if not exists public.chart_of_accounts (
   created_at timestamptz not null default now()
 );
 
-insert into public.chart_of_accounts (code, name, type)
+insert into public.chart_of_accounts (code, name, type, is_active)
 values
-  ('1-1001', 'Kas Kecil', 'ASSET'),
-  ('1-1002', 'Kas Bank', 'ASSET'),
-  ('5-1001', 'Beban Perlengkapan', 'EXPENSE'),
-  ('5-1002', 'Beban Transportasi', 'EXPENSE'),
-  ('5-1003', 'Beban Operasional Lainnya', 'EXPENSE'),
-  ('5-1004', 'Selisih Kas Kecil', 'EXPENSE')
+  ('1-1001', 'Kas Kecil', 'ASSET', true),
+  ('1-1002', 'Kas Bank', 'ASSET', false),
+  ('5-1001', 'Beban Perlengkapan', 'EXPENSE', true),
+  ('5-1002', 'Beban Transportasi', 'EXPENSE', true),
+  ('5-1003', 'Beban Operasional Lainnya', 'EXPENSE', true),
+  ('5-1004', 'Selisih Kas Kecil', 'EXPENSE', true)
 on conflict (code) do nothing;
 
 -- [FITUR BARU] Tahap 1: batas saldo minimum akun kas.
@@ -891,6 +891,12 @@ create index if not exists journal_details_coa_idx
   on public.journal_details (coa_id, journal_entry_id);
 create index if not exists journal_entries_date_idx
   on public.journal_entries (entry_date desc);
+
+-- The approval journal still requires this account as its credit counterpart.
+-- Keep the row for journal integrity, but make it inactive and hide it in the UI.
+update public.chart_of_accounts as coa
+set is_active = false
+where coa.code = '1-1002';
 
 alter table public.journal_entries enable row level security;
 alter table public.journal_details enable row level security;

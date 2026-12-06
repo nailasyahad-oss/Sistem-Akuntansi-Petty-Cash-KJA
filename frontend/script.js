@@ -20,6 +20,7 @@ const state = {
   search: '',
   filter: 'all',
   showVoided: false,
+  accountTab: 'accounts',
   reportMonth: new Date().toISOString().slice(0, 7),
   closingMonth: new Date().toISOString().slice(0, 7),
   reportTab: 'summary',
@@ -810,12 +811,25 @@ function filteredTransactions() {
 
 function transactionsMarkup() {
   const addButton = isAdmin() ? '<button class="button button-primary" data-action="new" data-entity="transaction">＋ Catat transaksi</button>' : '';
-  const categoryManager = isAdmin() ? `<section class="panel category-panel"><div class="panel-heading"><div><h3>Kategori pengeluaran</h3><p>${state.categories.filter((category) => category.is_active).length} kategori aktif</p></div><button class="small-action" data-action="add-category">+ Tambah kategori</button></div><div class="category-list">${state.categories.map((category) => `<span class="category-pill ${category.is_active ? '' : 'inactive'}">${escapeHtml(category.name)}<button type="button" data-action="toggle-category" data-id="${category.id}" data-active="${category.is_active}">${category.is_active ? 'Nonaktifkan' : 'Aktifkan'}</button></span>`).join('')}</div></section>` : '';
-  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div>${categoryManager}
+  return `<div class="toolbar"><h2>Riwayat transaksi <span class="cell-sub">${filteredTransactions().length} data</span></h2><div class="toolbar-controls"><input class="search-field" data-search placeholder="Cari pengeluaran atau akun..." value="${escapeHtml(state.search)}" aria-label="Cari transaksi"><label class="void-filter"><input type="checkbox" data-show-void ${state.showVoided ? 'checked' : ''}> Tampilkan yang dibatalkan</label>${addButton}</div></div>
     <section class="panel"><div class="table-wrap"><table class="transactions-table"><thead><tr><th>Uraian</th><th>Jurnal</th><th>Akun kas</th><th>Jenis</th><th>Kategori</th><th>Nominal</th><th>Tindakan</th></tr></thead><tbody>${transactionRows(filteredTransactions())}</tbody></table></div></section>`;
 }
 
 function accountsMarkup() {
+  const tabs = [
+    { id: 'accounts', label: 'Akun' },
+    { id: 'categories', label: 'Kategori' },
+    { id: 'coa', label: 'CoA' },
+    { id: 'mapping', label: 'Mapping Kategori' }
+  ];
+  const activeTab = tabs.some((tab) => tab.id === state.accountTab) ? state.accountTab : 'accounts';
+  const tabContent = activeTab === 'accounts'
+    ? accountListMarkup()
+    : '<section id="coa-journal-panel" class="panel category-panel" aria-live="polite"></section>';
+  return `<div class="account-settings"><div class="account-tabs" role="tablist" aria-label="Pengaturan akun kas">${tabs.map((tab) => `<button class="account-tab ${activeTab === tab.id ? 'active' : ''}" type="button" role="tab" aria-selected="${activeTab === tab.id}" data-account-tab="${tab.id}">${tab.label}</button>`).join('')}</div><div class="account-tab-content">${tabContent}</div></div>`;
+}
+
+function accountListMarkup() {
   const balance = (account) => money(accountBalance(account.id));
   const rows = state.accounts.length ? state.accounts.map((account) => `<tr><td><strong>${escapeHtml(account.name)}</strong><span class="cell-sub">${escapeHtml(account.account_code)}</span></td><td>${money(account.initial_balance)}</td><td class="amount">${balance(account)}</td><td><span class="badge ${account.is_active ? 'badge-active' : 'badge-inactive'}">${account.is_active ? 'Aktif' : 'Nonaktif'}</span></td><td>${isAdmin() ? `<div class="row-actions"><button class="small-action" data-action="edit" data-entity="account" data-id="${account.id}">Ubah</button><button class="small-action danger" data-action="delete" data-entity="account" data-id="${account.id}">Hapus</button></div>` : `<button class="small-action" data-action="manager-min-balance" data-id="${account.id}">Ubah batas</button>`}</td></tr>`).join('') : tableEmpty(5, 'Belum ada akun kas kecil', 'Tambahkan akun untuk mulai mencatat saldo kas.');
   return `<div class="toolbar"><h2>Daftar akun <span class="cell-sub">${state.accounts.length} akun</span></h2>${isAdmin() ? '<button class="button button-primary" data-action="new" data-entity="account">＋ Tambah akun</button>' : ''}</div><section class="panel"><div class="table-wrap"><table><thead><tr><th>Akun</th><th>Saldo awal</th><th>Saldo saat ini</th><th>Status</th><th>Tindakan</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
@@ -1122,6 +1136,12 @@ $('#main-nav').addEventListener('click', (event) => {
 $('#content').addEventListener('click', async (event) => {
   const viewButton = event.target.closest('[data-view]');
   if (viewButton) return setView(viewButton.dataset.view);
+  const accountTab = event.target.closest('[data-account-tab]');
+  if (accountTab) {
+    state.accountTab = accountTab.dataset.accountTab;
+    renderView();
+    return;
+  }
   const reportTab = event.target.closest('[data-report-tab]');
   if (reportTab) {
     state.reportTab = reportTab.dataset.reportTab;

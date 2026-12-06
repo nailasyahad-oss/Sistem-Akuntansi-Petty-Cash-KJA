@@ -219,6 +219,17 @@ tr:hover.voided td { background: rgba(89,23,27,.04); }
 .category-pill button:hover { color: #a76765; background: rgba(123,41,47,.06); }
 .category-pill.inactive { opacity: 0.55; }
 .category-pill.inactive span { opacity: 1; }
+.account-settings { display: grid; gap: 16px; }
+.account-tabs { display: flex; flex-wrap: wrap; gap: 8px; padding: 5px; background: rgba(255,255,255,.62); border: 1px solid rgba(123,41,47,.1); border-radius: 999px; width: fit-content; max-width: 100%; }
+.account-tab { padding: 9px 16px; color: var(--maroon); background: transparent; border: 0; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; transition: color .2s ease, background .2s ease, box-shadow .2s ease; }
+.account-tab:hover { background: var(--maroon-pale); }
+.account-tab.active { color: #fffaf6; background: var(--maroon); box-shadow: 0 4px 10px rgba(89,23,27,.16); }
+.account-tab-content { min-width: 0; }
+.mapping-warning { margin: 14px 20px 0; padding: 9px 12px; color: #80551c; background: var(--amber-pale); border: 1px solid #f1d8ad; border-radius: 10px; font-size: 11px; }
+.management-message { display: block; padding: 20px 24px; }
+.mapping-table { min-width: 620px; }
+.mapping-table td:nth-child(2) { min-width: 220px; }
+.mapping-table td:last-child { white-space: nowrap; }
 .balance-alerts { display: grid; gap: 9px; }
 .balance-alert { display: flex; align-items: center; gap: 11px; padding: 13px 15px; color: #6d5148; background: linear-gradient(110deg, #fff0dc, #fce3df); border: 1px solid rgba(255,255,255,.9); border-left: 4px solid #bd8067; border-radius: 13px; box-shadow: 0 8px 20px rgba(74,30,27,.06); font-size: 11px; }
 .balance-alert strong { color: var(--maroon-dark); }
